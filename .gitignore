@@ -1,0 +1,22 @@
+# build output
+build/
+*.o
+*.d
+sender
+receiver
+fileserver
+
+# transfer artifacts
+*.part
+*.meta
+*.meta.tmp
+
+# test fixtures and scratch
+tests/tmp/
+testfiles/
+uploads/
+
+# report build products (keep the sources)
+docs/report/*.aux
+docs/report/*.log
+docs/report/*.out
