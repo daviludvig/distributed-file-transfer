@@ -48,8 +48,22 @@ Put `protocol.h` on the include path with `-Isrc`.
 - [ ] `make clean` leaves the tree as `git status` sees it clean.
 - [ ] `protocol.h` declares every constant from PROTOCOL.md §1 and carries the
       `_Static_assert(HEADER_SIZE + BLOCK_SIZE <= MEM_BUDGET, ...)` from §9.
-- [ ] Group member names appear in a header comment of every `main.c` and in
-      `README.md`.
+- [ ] Every `main.c` and `web/main.go` opens with this header comment, verbatim:
+
+      ```c
+      /*
+       * INE5418 - Distributed Computing - 2026/2
+       * Assignment 1: Distributed File Transfer
+       *
+       * Davi Ludvig Longen Machado    (23100473)
+       * Clara Rosa Oliveira Goncalves (22103511)
+       * Julia Macedo de Castro        (23250860)
+       */
+      ```
+
+      Note the ASCII spelling of "Goncalves" in source files to avoid encoding
+      surprises in a C comment; `README.md` and the report use the correct
+      "Gonçalves".
 
 ## Notes
 

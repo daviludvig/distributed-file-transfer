@@ -13,8 +13,16 @@ case and a diagram each. This is graded independently of the code.
 Deliver `docs/report/report.pdf` plus its source (Markdown + a diagram tool, or
 LaTeX — your call, but commit the source, not only the PDF).
 
-Cover page: course, semester, assignment title, **full names of every group
-member**.
+Cover page: course (INE5418 — Computação Distribuída), semester (2026/2),
+assignment title, and the full name plus enrolment number of every member:
+
+- Davi Ludvig Longen Machado (23100473)
+- Clara Rosa Oliveira Gonçalves (22103511)
+- Julia Macedo de Castro (23250860)
+
+The report is the one artifact that may be written in Portuguese — the brief is
+in Portuguese and does not ask otherwise. Confirm with the professor; the code
+and repository stay in English regardless.
 
 ### Question 1 — Retransmission and delivery guarantees
 
@@ -79,11 +87,13 @@ Be specific and honest — this is where a generic answer is obvious:
 ## Acceptance criteria
 
 - [ ] Three questions answered, each with at least one diagram.
-- [ ] Every group member's full name on the cover page.
+- [ ] All three names and enrolment numbers on the cover page.
 - [ ] Diagrams are legible in print, black and white safe.
 - [ ] Claims are backed by output from `tests/`, with the commands shown.
 - [ ] Report source is committed alongside the PDF.
-- [ ] Final `.zip` named `GrupoN-NomeA-NomeB[-NomeC].zip` per the brief.
+- [ ] Final `.zip` named `GrupoN-Davi-Clara-Julia.zip`, where `N` is the group
+      number assigned on Moodle. Do not guess it — confirm the number before
+      submitting, since the brief names the format explicitly.
 
 ## Notes
 

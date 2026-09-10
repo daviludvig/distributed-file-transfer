@@ -13,9 +13,16 @@ everything else.
 
 `README.md`, in this order:
 
-1. **Group members** — full names of all participants. The brief is blunt about
-   this: names absent from the artifacts are not graded. Put them here and in a
-   header comment in each `main.c`.
+1. **Group members** — reproduce exactly:
+
+   | Name                          | Enrolment |
+   | ----------------------------- | --------- |
+   | Davi Ludvig Longen Machado    | 23100473  |
+   | Clara Rosa Oliveira Gonçalves | 22103511  |
+   | Julia Macedo de Castro        | 23250860  |
+
+   The brief is blunt about this: names absent from the artifacts are not
+   graded. They also go in a header comment in each `main.c` (issue #1).
 2. **Overview** — three programs, one paragraph each, and the diagram from
    PROTOCOL.md §4.
 3. **Requirements** — GCC with C11, GNU Make, Go (state the version), Linux.
