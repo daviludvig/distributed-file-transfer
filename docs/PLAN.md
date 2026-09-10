@@ -51,33 +51,29 @@ that names absent from the delivered artifacts are not graded.
         #15 test harness ─ #16 README ─ #17 report
 ```
 
-## Ownership
+## Sequencing
 
-Vertical slices, so nobody is blocked waiting on someone else's module:
+Who takes what is tracked with GitHub issue assignees, not here. What does not
+change with the assignment:
 
-| Owner  | Issues              | Area                                          |
-| ------ | ------------------- | --------------------------------------------- |
-| Davi   | #2, #3, #6, #7      | Shared codec and the sender.                   |
-| Clara  | #4, #5, #8, #9      | The receiver and its process model.            |
-| Julia  | #10, #11, #14, #15  | Persistence, resume, web server, test harness. |
-| All    | #1                  | Together, day one.                             |
-| Pairs  | #12, #13, #16, #17  | Cross-cutting; pair up.                        |
+- **#1–#4 must land before work splits up.** They define the header layout, the
+  codec and the socket wrappers. Two people starting the sender and the receiver
+  in parallel without them will invent two incompatible wire formats and find
+  out during integration. Merge all four on `main` the same day.
+- **#6/#7 (sender) and #8 (receiver) are the two halves of one algorithm.**
+  Whoever owns them will be debugging against each other for that whole week —
+  they should work side by side, not asynchronously.
+- **#10, #11, #14 and #15 are the schedule's slack.** They progress
+  independently once #9 lands, and #14 and #15 have no C dependencies at all,
+  so they can absorb delay if the transfer loop takes longer than expected.
+- **#12 and #13 cross module boundaries** — locking and HELLO deduplication sit
+  between the receiver and the persistence layer; process lifecycle is receiver
+  code but its signal handling has to be understood by whoever explains the
+  concurrency model. Pair on both.
 
-Rationale: issues #6/#7 (sender) and #8 (receiver) are the two halves of the
-same algorithm, so Davi and Clara will be debugging against each other
-constantly — sit together for that week. Julia's slice is the one that can
-progress independently once #9 lands, and #14 and #15 have no C dependencies at
-all, which de-risks the schedule if the transfer loop takes longer than
-expected.
-
-**#1–#4 must land before the split**, otherwise Davi and Clara will invent two
-incompatible header layouts. Merge them first, on `main`, the same day.
-
-The pairs on #12 and #13 should cross the boundary: #12 (locking and HELLO
-deduplication) touches Clara's receiver but is really about Julia's persistence
-layer; #13 (process lifecycle) is Clara's code but Davi needs to understand the
-signal handling to explain it at the defence. Everyone defends the whole
-system, not just their slice.
+Everyone defends the whole system at the presentation, not just the part they
+wrote. Budget time near the end for each person to read the modules they did
+not implement.
 
 ## Working agreement
 
