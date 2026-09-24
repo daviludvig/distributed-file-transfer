@@ -20,3 +20,4 @@ uploads/
 docs/report/*.aux
 docs/report/*.log
 docs/report/*.out
+docs/sources/*
