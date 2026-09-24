@@ -1,0 +1,175 @@
+#include "common/protocol.h"
+#include "common/crc32.h"
+
+#include <string.h>
+
+/* Every integer goes to the wire byte by byte. Never memcpy a struct:
+ * padding and endianness are not portable. */
+static void put_u16(uint8_t *p, uint16_t v) { p[0] = (uint8_t)(v >> 8); p[1] = (uint8_t)v; }
+
+static void put_u32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16);
+    p[2] = (uint8_t)(v >> 8);  p[3] = (uint8_t)v;
+}
+
+static void put_u64(uint8_t *p, uint64_t v)
+{
+    for (int i = 0; i < 8; i++) p[i] = (uint8_t)(v >> (56 - 8 * i));
+}
+
+static uint16_t get_u16(const uint8_t *p) { return (uint16_t)((p[0] << 8) | p[1]); }
+
+static uint32_t get_u32(const uint8_t *p)
+{
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+           ((uint32_t)p[2] << 8)  |  (uint32_t)p[3];
+}
+
+static uint64_t get_u64(const uint8_t *p)
+{
+    uint64_t v = 0;
+    for (int i = 0; i < 8; i++) v = (v << 8) | p[i];
+    return v;
+}
+
+ssize_t uft_pack(const uft_packet *p, uint8_t *out, size_t cap)
+{
+    if (p->payload_len > UFT_BLOCK_SIZE) return -1;
+
+    size_t total = UFT_HEADER_SIZE + p->payload_len;
+    if (cap < total) return -1;
+
+    out[0] = p->type;
+    out[1] = p->flags;
+    put_u16(out + 2,  p->payload_len);
+    put_u32(out + 4,  p->session_id);
+    put_u64(out + 8,  p->seq);
+    put_u32(out + 16, 0);  /* CRC field zeroed while it is computed */
+
+    if (p->payload_len > 0)
+        memcpy(out + UFT_HEADER_SIZE, p->payload, p->payload_len);
+
+    put_u32(out + 16, crc32_buffer(out, total));
+    return (ssize_t)total;
+}
+
+int uft_unpack(const uint8_t *in, size_t len, uft_packet *out)
+{
+    /* Validation order matters: never let a malformed datagram advance
+     * session state. See docs/PROTOCOL.md section 2. */
+    if (len < UFT_HEADER_SIZE) return UFT_E_SHORT;
+
+    uint16_t plen = get_u16(in + 2);
+    if (plen > UFT_BLOCK_SIZE)                     return UFT_E_LENGTH;
+    if ((size_t)plen + UFT_HEADER_SIZE != len)     return UFT_E_LENGTH;
+
+    /* Recompute streaming, with four zero bytes standing in for the CRC
+     * field, so the datagram never has to be copied. */
+    static const uint8_t zeros[4] = { 0, 0, 0, 0 };
+    uint32_t crc = crc32_init();
+    crc = crc32_update(crc, in, 16);
+    crc = crc32_update(crc, zeros, 4);
+    crc = crc32_update(crc, in + UFT_HEADER_SIZE, plen);
+    if (crc32_final(crc) != get_u32(in + 16)) return UFT_E_CRC;
+
+    uint8_t type = in[0];
+    if (type < UFT_HELLO || type > UFT_ERR) return UFT_E_TYPE;
+
+    out->type        = type;
+    out->flags       = in[1];
+    out->payload_len = plen;
+    out->session_id  = get_u32(in + 4);
+    out->seq         = get_u64(in + 8);
+    out->payload     = (plen > 0) ? in + UFT_HEADER_SIZE : NULL;
+    return 0;
+}
+
+ssize_t uft_pack_hello(uint8_t *out, size_t cap, const uft_hello *h)
+{
+    size_t nlen = strlen(h->name);
+    if (nlen == 0 || nlen > UFT_MAX_NAME_LEN) return -1;
+
+    uint8_t payload[16 + UFT_MAX_NAME_LEN];
+    put_u64(payload + 0,  h->file_size);
+    put_u32(payload + 8,  h->file_crc32);
+    put_u16(payload + 12, h->block_size);
+    put_u16(payload + 14, (uint16_t)nlen);
+    memcpy(payload + 16, h->name, nlen);
+
+    uft_packet p = {
+        .type = UFT_HELLO, .flags = 0,
+        .payload_len = (uint16_t)(16 + nlen),
+        .session_id = 0, .seq = 0, .payload = payload
+    };
+    return uft_pack(&p, out, cap);
+}
+
+int uft_parse_hello(const uft_packet *p, uft_hello *out)
+{
+    if (p->type != UFT_HELLO)  return UFT_E_TYPE;
+    if (p->payload_len < 16)   return UFT_E_PAYLOAD;
+
+    const uint8_t *b = p->payload;
+    uint16_t nlen = get_u16(b + 14);
+    if (nlen == 0 || nlen > UFT_MAX_NAME_LEN)    return UFT_E_PAYLOAD;
+    if ((size_t)16 + nlen != p->payload_len)     return UFT_E_PAYLOAD;
+
+    /* A receiver that trusts a client-supplied path writes wherever the
+     * client says. This loop is the only thing preventing that. */
+    for (uint16_t i = 0; i < nlen; i++) {
+        char c = (char)b[16 + i];
+        if (c == '/' || c == '\0') return UFT_E_PAYLOAD;
+    }
+
+    memcpy(out->name, b + 16, nlen);
+    out->name[nlen] = '\0';
+    if (strcmp(out->name, ".") == 0 || strcmp(out->name, "..") == 0)
+        return UFT_E_PAYLOAD;
+
+    out->file_size  = get_u64(b + 0);
+    out->file_crc32 = get_u32(b + 8);
+    out->block_size = get_u16(b + 12);
+    return 0;
+}
+
+ssize_t uft_pack_hello_ack(uint8_t *out, size_t cap, const uft_hello_ack *a)
+{
+    uint8_t payload[16];
+    put_u32(payload + 0, a->session_id);
+    put_u16(payload + 4, a->data_port);
+    put_u16(payload + 6, a->block_size);
+    put_u64(payload + 8, a->resume_from);
+
+    uft_packet p = {
+        .type = UFT_HELLO_ACK, .flags = 0, .payload_len = 16,
+        .session_id = a->session_id, .seq = 0, .payload = payload
+    };
+    return uft_pack(&p, out, cap);
+}
+
+int uft_parse_hello_ack(const uft_packet *p, uft_hello_ack *out)
+{
+    if (p->type != UFT_HELLO_ACK) return UFT_E_TYPE;
+    if (p->payload_len != 16)     return UFT_E_PAYLOAD;
+
+    out->session_id  = get_u32(p->payload + 0);
+    out->data_port   = get_u16(p->payload + 4);
+    out->block_size  = get_u16(p->payload + 6);
+    out->resume_from = get_u64(p->payload + 8);
+    return 0;
+}
+
+const char *uft_type_name(uint8_t type)
+{
+    switch (type) {
+        case UFT_HELLO:     return "HELLO";
+        case UFT_HELLO_ACK: return "HELLO_ACK";
+        case UFT_DATA:      return "DATA";
+        case UFT_ACK:       return "ACK";
+        case UFT_FIN:       return "FIN";
+        case UFT_FIN_ACK:   return "FIN_ACK";
+        case UFT_ERR:       return "ERR";
+        default:            return "UNKNOWN";
+    }
+}
