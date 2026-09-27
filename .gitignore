@@ -2,9 +2,11 @@
 build/
 *.o
 *.d
-sender
-receiver
-fileserver
+# Anchored to the repository root: a bare "sender" would also match
+# src/sender/, and silently drop the whole directory from commits.
+/sender
+/receiver
+/fileserver
 
 # transfer artifacts
 *.part
