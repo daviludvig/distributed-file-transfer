@@ -84,6 +84,7 @@ int net_resolve(const char *ipv4, uint16_t port, struct sockaddr_in *out)
     return 0;
 }
 
+// Sets the receive timeout for a UDP socket.
 int net_set_rcv_timeout(int fd, unsigned ms)
 {
     /* A zero timeval means "block forever", not "return immediately". */
@@ -129,6 +130,11 @@ ssize_t net_send(int fd, const struct sockaddr_in *to,
     }
 }
 
+
+// Encapsulates the recvfrom system call. Returns:
+//   - number of bytes read on success
+//   - 0 on timeout (no data received within the specified time)
+//   - -1 on error (with errno set appropriately)
 ssize_t net_recv(int fd, struct sockaddr_in *from, uint8_t *buf, size_t cap)
 {
     for (;;) {
@@ -145,6 +151,7 @@ ssize_t net_recv(int fd, struct sockaddr_in *from, uint8_t *buf, size_t cap)
     }
 }
 
+// Checks if two sockaddr_in structures represent the same peer (IP address and port).
 bool net_same_peer(const struct sockaddr_in *a, const struct sockaddr_in *b)
 {
     return a->sin_addr.s_addr == b->sin_addr.s_addr &&

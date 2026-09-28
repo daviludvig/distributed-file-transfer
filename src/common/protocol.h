@@ -13,7 +13,7 @@
 #define UFT_MAX_NAME_LEN    255
 #define UFT_MEM_BUDGET      32768
 #define UFT_RTO_INITIAL_MS  500
-#define UFT_RTO_MAX_MS      4000
+#define UFT_RTO_MAX_MS      4000 // maximum retransmission timeout
 #define UFT_MAX_RETRIES     10
 #define UFT_SESSION_IDLE_S  60
 #define UFT_META_CHECKPOINT 256
@@ -55,7 +55,7 @@ enum {
 };
 
 typedef struct {
-    uint8_t  type;
+    uint8_t  type; // message type (UFT_HELLO, UFT_DATA, UFT_ERR, etc.). check uft_type_name
     uint8_t  flags;
     uint16_t payload_len;
     uint32_t session_id;
