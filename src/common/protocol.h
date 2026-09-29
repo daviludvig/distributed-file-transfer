@@ -25,13 +25,13 @@ _Static_assert(UFT_MAX_DATAGRAM <= UFT_MEM_BUDGET,
 
 /* Message types. See docs/PROTOCOL.md section 3. */
 enum {
-    UFT_HELLO     = 0x01,
-    UFT_HELLO_ACK = 0x02,
-    UFT_DATA      = 0x03,
-    UFT_ACK       = 0x04,
-    UFT_FIN       = 0x05,
-    UFT_FIN_ACK   = 0x06,
-    UFT_ERR       = 0x07
+    UFT_HELLO        = 0x01,
+    UFT_HELLO_ACK    = 0x02,
+    UFT_DATA         = 0x03,
+    UFT_ACK          = 0x04,
+    UFT_FIN          = 0x05,
+    UFT_FIN_ACK      = 0x06,
+    UFT_ERR          = 0x07
 };
 
 /* Protocol error codes carried in ERR and FIN_ACK. Section 3.7. */
@@ -42,7 +42,8 @@ enum {
     UFT_ERR_CRC_MISMATCH      = 4,
     UFT_ERR_NO_SPACE          = 5,
     UFT_ERR_BAD_REQUEST       = 6,
-    UFT_ERR_TOO_LARGE         = 7
+    UFT_ERR_TOO_LARGE         = 7,
+    UFT_ERR_INTERNAL          = 8
 };
 
 /* Local codec failures. Negative so they never collide with a byte count. */

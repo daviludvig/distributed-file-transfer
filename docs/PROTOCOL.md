@@ -155,6 +155,8 @@ offset  size  field
 |    5 | `NO_SPACE`         | `ENOSPC` while writing.                                          |
 |    6 | `BAD_REQUEST`      | Malformed HELLO, oversized name, path separator in name.         |
 |    7 | `TOO_LARGE`        | `file_size` exceeds the receiver's configured maximum.           |
+|    8 | `INTERNAL`         | The receiver could not set up the session (socket, bind, fork).  |
+
 
 ERR is terminal: the receiver child exits after sending it (retransmitting it
 up to 3 times is allowed, since ERR itself can be lost).
@@ -196,6 +198,12 @@ Notes that matter:
 - `session_id` is a random non-zero `uint32` (seeded from `getpid()` and
   `time()`), used to reject stale datagrams from a previous run of the same
   client that reused the same source port.
+
+Setup failures are reported differently depending on when they happen. Before
+the HELLO_ACK is sent, the parent answers ERR on the control port and the
+sender sees it. After the HELLO_ACK, the sender has already switched to the
+data port and ignores datagrams from port 9000, so a late failure is logged
+and the session is simply dropped; the sender recovers by timing out.
 
 ### 4.1 Duplicate HELLO
 

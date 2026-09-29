@@ -23,6 +23,10 @@ ssize_t net_send(int fd, const struct sockaddr_in *to,
  * zero-length datagrams, so 0 is unambiguous. */
 ssize_t net_recv(int fd, struct sockaddr_in *from, uint8_t *buf, size_t cap);
 
+/* Like net_recv, but returns -1 with errno == EINTR when a signal arrives
+ * instead of retrying, so a caller with a shutdown flag can act on it. */
+ssize_t net_recv_intr(int fd, struct sockaddr_in *from, uint8_t *buf, size_t cap);
+
 bool net_same_peer(const struct sockaddr_in *a, const struct sockaddr_in *b);
 const char *net_addr_str(const struct sockaddr_in *a, char *buf, size_t cap);
 
