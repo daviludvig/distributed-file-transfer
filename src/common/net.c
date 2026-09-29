@@ -131,24 +131,46 @@ ssize_t net_send(int fd, const struct sockaddr_in *to,
 }
 
 
-// Encapsulates the recvfrom system call. Returns:
-//   - number of bytes read on success
-//   - 0 on timeout (no data received within the specified time)
-//   - -1 on error (with errno set appropriately)
-ssize_t net_recv(int fd, struct sockaddr_in *from, uint8_t *buf, size_t cap)
+/*
+ * Shared body of the two public receive wrappers.
+ * If `retry_on_intr` is true, then a signal-interrupted read will be retried.
+ * If `retry_on_intr` is false, then a signal-interrupted read will return -1
+ * with errno set to EINTR.
+ *
+ * The decision to retry or not is a policy decision that belongs to the caller,
+ * not to the socket layer.
+ *
+ * Returns bytes read, 0 on timeout, -1 on error with errno preserved.
+ */
+static ssize_t recv_impl(int fd, struct sockaddr_in *from, uint8_t *buf,
+                         size_t cap, bool retry_on_intr)
 {
     for (;;) {
         socklen_t alen = sizeof *from;
         ssize_t n = recvfrom(fd, buf, cap, 0,
                              (struct sockaddr *)from, &alen);
         if (n < 0) {
-            if (errno == EINTR) continue;
+            if (errno == EINTR && retry_on_intr) continue;
+            if (errno == EINTR) return -1;  /* errno says EINTR for the caller */
             if (errno == EAGAIN || errno == EWOULDBLOCK) return 0;
             LOG_ERROR("recvfrom: %s", strerror(errno));
             return -1;
         }
         return n;
     }
+}
+
+/* Retries on EINTR. Use this unless you have a signal handler to act on. */
+ssize_t net_recv(int fd, struct sockaddr_in *from, uint8_t *buf, size_t cap)
+{
+    return recv_impl(fd, from, buf, cap, true);
+}
+
+/* Returns -1 with errno == EINTR instead of retrying, so a caller with a
+ * shutdown flag gets a chance to check it. */
+ssize_t net_recv_intr(int fd, struct sockaddr_in *from, uint8_t *buf, size_t cap)
+{
+    return recv_impl(fd, from, buf, cap, false);
 }
 
 // Checks if two sockaddr_in structures represent the same peer (IP address and port).
