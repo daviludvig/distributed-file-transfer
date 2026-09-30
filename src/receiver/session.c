@@ -119,6 +119,83 @@ static int open_part(session_state *s)
     return KEEP_GOING;
 }
 
+static uint64_t now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000u;
+}
+
+/*
+ * Waits until `deadline` for a datagram that belongs to this session.
+ *
+ * Everything else -- another peer, a failed CRC, a stale session_id -- is
+ * dropped here and does NOT move the deadline. SO_RCVTIMEO restarts on every
+ * recvfrom, so relying on it alone would let a trickle of junk keep the child
+ * alive forever. Returns 1 with *p filled, 0 when the deadline passes, -1 on
+ * error.
+ */
+static int recv_valid(session_state *s, uint8_t *buf, size_t cap,
+                      uint64_t deadline, uft_packet *p)
+{
+    for (;;) {
+        uint64_t now = now_ms();
+        if (now >= deadline) return 0;
+        if (net_set_rcv_timeout(s->fd, (unsigned)(deadline - now)) != 0) return -1;
+
+        struct sockaddr_in from;
+        ssize_t n = net_recv(s->fd, &from, buf, cap);
+        if (n == 0) continue; /* timeout, the check above will catch it next loop */
+        if (n < 0) return -1;
+
+        if (!net_same_peer(&from, s->peer)) continue;
+
+        int rc = uft_unpack(buf, (size_t)n, p);
+        if (rc != 0) {
+            LOG_DEBUG("session %08x: dropping %zd-byte datagram from peer (code %d)",
+                      s->sid, n, rc);
+            continue;
+        }
+
+        if (p->session_id != s->sid) {
+            LOG_DEBUG("session %08x: dropping %zd-byte datagram from peer: wrong session ID %08x",
+                      s->sid, n, p->session_id);
+            continue;
+        }
+        return 1;
+    }
+}
+
+/* Stop and wait, receiver side */
+static int transfer(session_state *s)
+{
+    uint8_t buf[UFT_MAX_DATAGRAM];
+    uft_packet p;
+
+    for (;;) {
+        uint64_t deadline = now_ms() + UFT_SESSION_IDLE_S * 1000ULL;
+
+        int got = recv_valid(s, buf, sizeof buf, deadline, &p);
+        if (got < 0) return FAILED;
+        if (got == 0) {
+            LOG_WARN("session %08x: idle for %ds at block %" PRIu64 "/%" PRIu64
+                     ", keeping the .part for resume",
+                     s->sid, UFT_SESSION_IDLE_S, s->expected, s->total_blocks);
+            return FAILED;
+        }
+
+        int rc;
+        switch (p.type) {
+            /* TODO(#18): case UFT_DATA: rc = on_data(s, &p); break; */
+            /* TODO(#18): case UFT_FIN:  rc = on_fin(s, &p);  break; */
+            default:
+                LOG_DEBUG("session %08x: ignoring %s", s->sid, uft_type_name(p.type));
+                rc = KEEP_GOING;
+        }
+        if (rc != KEEP_GOING) return rc;
+    }
+}
+
 int session_run(int data_fd, const struct sockaddr_in *peer,
                 uint32_t session_id, const uft_hello *hello,
                 const char *directory)
@@ -140,9 +217,7 @@ int session_run(int data_fd, const struct sockaddr_in *peer,
              s.sid, hello->name, hello->file_size, s.total_blocks);
 
     int rc = open_part(&s);
-
-    /* TODO(#18 step 7): start the DATA/ACK loop.
-    * TODO (#18 step 9): FIN, verify and rename. */
+    if (rc == KEEP_GOING) rc = transfer(&s);
 
     if (s.part_fd >= 0) close(s.part_fd);
     return rc == DONE ? 0 : -1;
