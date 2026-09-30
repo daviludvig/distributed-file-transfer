@@ -135,7 +135,7 @@ static int send_and_await(int fd, const struct sockaddr_in *peer,
             int rc = uft_unpack(reply_buf, (size_t)n, reply);
             if (rc != 0)
             {
-                LOG_ERROR("reply failed validation (code %d)", rc);
+                LOG_WARN("reply failed validation (code %d)", rc);
                 continue; // ignore this packet because it failed validation and keep waiting
             }
 
@@ -154,7 +154,7 @@ static int send_and_await(int fd, const struct sockaddr_in *peer,
             // checks if the received packet is of the expected type
             if (reply->type != expect_type)
             {
-                LOG_ERROR("expected %s, got %s",
+                LOG_WARN("expected %s, got %s",
                           uft_type_name(expect_type), uft_type_name(reply->type));
                 continue; // ignore this packet because it is not the expected type and keep waiting
             }
@@ -162,7 +162,7 @@ static int send_and_await(int fd, const struct sockaddr_in *peer,
             return SENDER_EXIT_OK; // success, received the expected packet
         }
 
-        LOG_WARN("retrying send-and-await, attempt %d/%d", attempt + 1, UFT_MAX_RETRIES);
+        LOG_WARN("timeout after %u ms (attempt %d/%d)", rto, attempt, UFT_MAX_RETRIES);
 
         // exponential backoff for the next attempt, limited to UFT_RTO_MAX_MS
         rto = (rto * 2 > UFT_RTO_MAX_MS) ? UFT_RTO_MAX_MS : rto * 2;
@@ -339,6 +339,15 @@ int main(int argc, char **argv)
     LOG_INFO("HELLO_ACK: session=%08x data_port=%u block_size=%u "
              "resume_from=%" PRIu64,
              ack.session_id, ack.data_port, ack.block_size, ack.resume_from);
+
+    if (ack.data_port == 0)
+    {
+        LOG_ERROR("HELLO_ACK carries an invalid data port");
+        rc = SENDER_EXIT_PROTOCOL;
+        goto done;
+    }
+    peer.sin_port = htons(ack.data_port);
+    LOG_INFO("switching to data port %u", ack.data_port);
 
     if (hello.file_size == 0)
     {
