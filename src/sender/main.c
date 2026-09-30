@@ -70,18 +70,18 @@ static int parse_port(const char *s, uint16_t *out)
 }
 
 /*
- * The retransmission seam. Today it sends once and waits once; issue #7 puts
- * the retry loop and the exponential backoff inside this body without
- * touching the signature or any call site.
-
-    Rules:
-    * Start at UFT_RTO_INITIAL_MS (500). On each timeout, retransmit the
-    identical datagram and set rto = min(rto * 2, UFT_RTO_MAX_MS) (4000).
-    * Give up after UFT_MAX_RETRIES (10) consecutive timeouts, returning
-    non-zero with a message saying the partial upload is resumable.
-    * Apply the new timeout with net_set_rcv_timeout(fd, rto) before each wait.
-    * A reply from a different peer, or one that fails uft_unpack, is not a
-    timeout: ignore it and keep waiting on the same deadline.
+ * The retransmission seam, shared by the handshake and (later) the data loop.
+ *
+ * Sends pkt, then waits up to `rto` ms for a valid reply of type expect_type
+ * from `peer`. On timeout it retransmits the identical datagram and doubles
+ * rto (capped at UFT_RTO_MAX_MS). Gives up after UFT_MAX_RETRIES consecutive
+ * timeouts.
+ *
+ * Datagrams from other peers, failing validation, or of an unexpected type
+ * are ignored and do NOT extend the deadline: it is tracked here with a
+ * monotonic clock, because SO_RCVTIMEO alone restarts on every recvfrom.
+ *
+ * Returns SENDER_EXIT_OK on success, otherwise a SENDER_EXIT_* code.
  */
 static int send_and_await(int fd, const struct sockaddr_in *peer,
                           const uint8_t *pkt, size_t len,
