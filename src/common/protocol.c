@@ -118,8 +118,10 @@ int uft_parse_hello(const uft_packet *p, uft_hello *out)
     /* A receiver that trusts a client-supplied path writes wherever the
      * client says. This loop is the only thing preventing that. */
     for (uint16_t i = 0; i < nlen; i++) {
-        char c = (char)b[16 + i];
-        if (c == '/' || c == '\0') return UFT_E_PAYLOAD;
+        uint8_t c = b[16 + i];
+        /* '/' would escape the directory. Control bytes, '\n' above all,
+         * would forge lines in the key=value .meta sidecar. '\0' is one. */
+        if (c == '/' || c < 0x20 || c == 0x7f) return UFT_E_PAYLOAD;
     }
 
     memcpy(out->name, b + 16, nlen);
@@ -157,6 +159,52 @@ int uft_parse_hello_ack(const uft_packet *p, uft_hello_ack *out)
     out->data_port   = get_u16(p->payload + 4);
     out->block_size  = get_u16(p->payload + 6);
     out->resume_from = get_u64(p->payload + 8);
+    return 0;
+}
+
+/*
+* This func packs an ERR message.
+*/
+ssize_t uft_pack_err(uint8_t *out, size_t cap, uint32_t session_id,
+                     uint16_t code, const char *msg)
+{
+    /* The message is for logs only: cut it rather than fail to report. */
+    size_t mlen = strlen(msg);
+
+    if (mlen > UFT_BLOCK_SIZE - 4) mlen = UFT_BLOCK_SIZE - 4;
+
+    uint8_t payload[UFT_BLOCK_SIZE];
+    put_u16(payload + 0, code);
+    put_u16(payload + 2, (uint16_t)mlen);
+    memcpy(payload + 4, msg, mlen);
+
+    uft_packet p = {
+        .type = UFT_ERR, .flags = 0,
+        .payload_len = (uint16_t)(4 + mlen),
+        .session_id = session_id, .seq = 0, .payload = payload
+    };
+    return uft_pack(&p, out, cap);
+}
+
+/**
+ * This func parses an ERR message.
+ */
+int    uft_parse_err(const uft_packet *p, uint16_t *code,
+                      char *msg, size_t msg_cap) 
+{
+
+    if (p->type != UFT_ERR) return UFT_E_TYPE;
+    if (p->payload_len < 4) return UFT_E_PAYLOAD;
+
+    uint16_t mlen = get_u16(p->payload + 2);
+    if ((size_t)4 + mlen != p->payload_len) return UFT_E_PAYLOAD;
+
+    *code = get_u16(p->payload + 0);
+    if (msg_cap > 0) {
+        size_t n = (mlen < msg_cap - 1) ? mlen : msg_cap - 1;
+        memcpy(msg, p->payload + 4, n);
+        msg[n] = '\0';
+    }
     return 0;
 }
 
