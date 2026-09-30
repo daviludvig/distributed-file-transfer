@@ -85,11 +85,15 @@ static int parse_port(const char *s, uint16_t *out)
  */
 static int send_and_await(int fd, const struct sockaddr_in *peer,
                           const uint8_t *pkt, size_t len,
-                          uint8_t expect_type,
+                          uint8_t expect_type, uint64_t expect_seq,
+                          uint32_t expected_sid,
                           uint8_t *reply_buf, size_t reply_cap,
-                          uft_packet *reply)
+                          uft_packet *reply, unsigned long *retransmits)
 {
     unsigned rto = UFT_RTO_INITIAL_MS; // initial 500ms
+
+    // TODO: remove this
+    retransmits = (retransmits != NULL) ? retransmits : &(unsigned long){0};
 
     for (int attempt = 1; attempt <= UFT_MAX_RETRIES; attempt++)
     { // retries 10 times
@@ -139,23 +143,36 @@ static int send_and_await(int fd, const struct sockaddr_in *peer,
                 continue; // ignore this packet because it failed validation and keep waiting
             }
 
+            // handshake: checks if the received packet has the expected session ID and sequence number
+            if (reply->session_id != expected_sid && expected_sid != 0)
+            {
+                LOG_WARN("reply has unexpected session ID: expected %08x, got %08x",
+                         expected_sid, reply->session_id);
+                continue; // ignore this packet because it has an unexpected session ID and keep waiting
+            }
+
             // checks if the received packet is an error message from the server
             if (reply->type == UFT_ERR)
             {
                 uint16_t code = 0;
-                if (reply->payload_len >= 2)
-                {
-                    code = (uint16_t)((reply->payload[0] << 8) | reply->payload[1]);
-                }
-                LOG_ERROR("server refused the transfer, error code %u", code);
+                char msg[201];
+                msg[0] = '\0';
+                // if (uft_parse_err(reply, &code, msg, sizeof msg) != 0)
+                // {
+                //     LOG_ERROR("malformed ERR from receiver");
+                //     return SENDER_EXIT_PROTOCOL;
+                // }
+                msg[sizeof msg - 1] = '\0';
+                LOG_ERROR("server refused the transfer: code %u (%s)", code, msg);
                 return SENDER_EXIT_REFUSED; // exit on server refusal
             }
 
             // checks if the received packet is of the expected type
-            if (reply->type != expect_type)
-            {
-                LOG_WARN("expected %s, got %s",
-                          uft_type_name(expect_type), uft_type_name(reply->type));
+            if (reply->type != expect_type || reply->seq != expect_seq)
+            { // catches stale ACKs or unexpected packet types, which may indicate a protocol error or a misbehaving peer
+                LOG_WARN("ignoring %s seq %" PRIu64 " (want %s seq %" PRIu64 ")",
+                         uft_type_name(reply->type), reply->seq,
+                         uft_type_name(expect_type), expect_seq);
                 continue; // ignore this packet because it is not the expected type and keep waiting
             }
 
@@ -290,13 +307,16 @@ int main(int argc, char **argv)
     ssize_t len;
 
     int rc = parse_args(argc, argv, &server_ip, &path, &port);
-    if (rc != SENDER_EXIT_OK) return rc;
+    if (rc != SENDER_EXIT_OK)
+        return rc;
 
     rc = open_input_file(path, &file_fd);
-    if (rc != SENDER_EXIT_OK) return rc;
+    if (rc != SENDER_EXIT_OK)
+        return rc;
 
     rc = build_hello(file_fd, path, &hello);
-    if (rc != SENDER_EXIT_OK) goto done;
+    if (rc != SENDER_EXIT_OK)
+        goto done;
 
     LOG_INFO("file %s: %" PRIu64 " bytes, crc32=%08x",
              hello.name, hello.file_size, hello.file_crc32);
@@ -325,7 +345,9 @@ int main(int argc, char **argv)
     LOG_INFO("sending HELLO to %s:%u", server_ip, port);
 
     rc = send_and_await(fd, &peer, out, (size_t)len,
-                    UFT_HELLO_ACK, in, sizeof in, &reply);
+                        UFT_HELLO_ACK, 0, 0,
+                        in, sizeof in, &reply, NULL);
+
     if (rc != SENDER_EXIT_OK)
         goto done;
 
