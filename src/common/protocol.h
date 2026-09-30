@@ -87,6 +87,14 @@ int     uft_parse_hello(const uft_packet *p, uft_hello *out);
 ssize_t uft_pack_hello_ack(uint8_t *out, size_t cap, const uft_hello_ack *a);
 int     uft_parse_hello_ack(const uft_packet *p, uft_hello_ack *out);
 
+/* ERR carries the id of the session it ends, or 0 when the control port
+ * answers a HELLO before any session exists.
+*/
+ssize_t uft_pack_err(uint8_t *out, size_t cap, uint32_t session_id,
+                     uint16_t code, const char *msg);
+int uft_parse_err(const uft_packet *p, uint16_t *code,
+                      char *msg, size_t msg_cap);
+
 const char *uft_type_name(uint8_t type);
 
 #endif /* UFT_PROTOCOL_H */

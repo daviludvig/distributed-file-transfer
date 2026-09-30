@@ -51,22 +51,8 @@ static uint32_t new_session_id(void)
 static void send_error(int fd, const struct sockaddr_in *to, uint16_t code,
                        const char *msg)
 {
-    uint8_t payload[4 + 200];
-    size_t  mlen = strlen(msg);
-    if (mlen > 200) mlen = 200;
-
-    payload[0] = (uint8_t)(code >> 8);      payload[1] = (uint8_t)code;
-    payload[2] = (uint8_t)(mlen >> 8);      payload[3] = (uint8_t)mlen;
-    memcpy(payload + 4, msg, mlen);
-
-    uft_packet p = {
-        .type = UFT_ERR, .flags = 0,
-        .payload_len = (uint16_t)(4 + mlen),
-        .session_id = 0, .seq = 0, .payload = payload
-    };
-
     uint8_t out[UFT_MAX_DATAGRAM];
-    ssize_t n = uft_pack(&p, out, sizeof out);
+    ssize_t n = uft_pack_err(out, sizeof out, 0, code, msg);
     if (n > 0) net_send(fd, to, out, (size_t)n);
 }
 

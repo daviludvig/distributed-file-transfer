@@ -7,7 +7,8 @@
 #include <stdint.h>
 
 /* Runs in the forked child. Owns the data socket, the .part file and the
- * whole transfer. Never returns to the caller's loop: the child exits here. */
+ * whole transfer. Returns 0 once the file is stored under its final name,
+ * -1 otherwise; the caller _exit()s with it and never loops again. */
 int session_run(int data_fd, const struct sockaddr_in *peer,
                 uint32_t session_id, const uft_hello *hello,
                 const char *directory);
