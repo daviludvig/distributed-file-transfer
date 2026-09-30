@@ -81,19 +81,21 @@ static int parse_port(const char *s, uint16_t *out)
  * are ignored and do NOT extend the deadline: it is tracked here with a
  * monotonic clock, because SO_RCVTIMEO alone restarts on every recvfrom.
  *
+ * Compares the session ID and sequence number of the reply to expect_sid and
+ * expect_seq. If expect_sid is 0, the session ID is not checked.
+ * 
+ * 
  * Returns SENDER_EXIT_OK on success, otherwise a SENDER_EXIT_* code.
  */
 static int send_and_await(int fd, const struct sockaddr_in *peer,
                           const uint8_t *pkt, size_t len,
                           uint8_t expect_type, uint64_t expect_seq,
-                          uint32_t expected_sid,
-                          uint8_t *reply_buf, size_t reply_cap,
-                          uft_packet *reply, unsigned long *retransmits)
+                          uint32_t expect_sid,
+                          uft_packet *reply, uint8_t *reply_buf, 
+                          size_t reply_cap, 
+                          unsigned long *retransmits)
 {
     unsigned rto = UFT_RTO_INITIAL_MS; // initial 500ms
-
-    // TODO: remove this
-    retransmits = (retransmits != NULL) ? retransmits : &(unsigned long){0};
 
     for (int attempt = 1; attempt <= UFT_MAX_RETRIES; attempt++)
     { // retries 10 times
@@ -144,10 +146,10 @@ static int send_and_await(int fd, const struct sockaddr_in *peer,
             }
 
             // handshake: checks if the received packet has the expected session ID and sequence number
-            if (reply->session_id != expected_sid && expected_sid != 0)
+            if (reply->session_id != expect_sid && expect_sid != 0)
             {
                 LOG_WARN("reply has unexpected session ID: expected %08x, got %08x",
-                         expected_sid, reply->session_id);
+                         expect_sid, reply->session_id);
                 continue; // ignore this packet because it has an unexpected session ID and keep waiting
             }
 
@@ -157,11 +159,13 @@ static int send_and_await(int fd, const struct sockaddr_in *peer,
                 uint16_t code = 0;
                 char msg[201];
                 msg[0] = '\0';
-                // if (uft_parse_err(reply, &code, msg, sizeof msg) != 0)
-                // {
-                //     LOG_ERROR("malformed ERR from receiver");
-                //     return SENDER_EXIT_PROTOCOL;
-                // }
+
+                if (uft_parse_err(reply, &code, msg, sizeof msg) != 0)
+                {
+                    LOG_ERROR("malformed ERR from receiver");
+                    return SENDER_EXIT_PROTOCOL;
+                }
+
                 msg[sizeof msg - 1] = '\0';
                 LOG_ERROR("server refused the transfer: code %u (%s)", code, msg);
                 return SENDER_EXIT_REFUSED; // exit on server refusal
@@ -180,12 +184,17 @@ static int send_and_await(int fd, const struct sockaddr_in *peer,
         }
 
         LOG_WARN("timeout after %u ms (attempt %d/%d)", rto, attempt, UFT_MAX_RETRIES);
+        if (retransmits != NULL && attempt < UFT_MAX_RETRIES)
+            (*retransmits)++; // increment retransmission count if pointer is provided
 
         // exponential backoff for the next attempt, limited to UFT_RTO_MAX_MS
         rto = (rto * 2 > UFT_RTO_MAX_MS) ? UFT_RTO_MAX_MS : rto * 2;
     }
 
-    LOG_ERROR("maximum retries reached (%d), giving up", UFT_MAX_RETRIES);
+    LOG_ERROR("no reply after %d attempts, giving up; "
+              "the partial upload is resumable, run the sender again",
+              UFT_MAX_RETRIES);
+
     return SENDER_EXIT_TIMEOUT; // failed after maximum retries
 }
 
@@ -345,8 +354,8 @@ int main(int argc, char **argv)
     LOG_INFO("sending HELLO to %s:%u", server_ip, port);
 
     rc = send_and_await(fd, &peer, out, (size_t)len,
-                        UFT_HELLO_ACK, 0, 0,
-                        in, sizeof in, &reply, NULL);
+                          UFT_HELLO_ACK, 0, 0,
+                          &reply, in, sizeof in, NULL);
 
     if (rc != SENDER_EXIT_OK)
         goto done;
@@ -371,6 +380,8 @@ int main(int argc, char **argv)
     peer.sin_port = htons(ack.data_port);
     LOG_INFO("switching to data port %u", ack.data_port);
 
+    net_send(fd, &peer, out, (size_t)len);  // TODO: remove this line
+
     if (hello.file_size == 0)
     {
         LOG_INFO("file is empty, skipping data loop");
@@ -378,7 +389,7 @@ int main(int argc, char **argv)
     }
     else
     {
-        /* TODO(#18 step 7): rebuild `peer` with ack.data_port, then
+        /* TODO(#18 step 7):
          *   for (n = ack.resume_from; n < total_blocks; n++) send_block(...);
          * followed by FIN / FIN_ACK. */
         LOG_INFO("handshake complete; data transfer not implemented yet");
