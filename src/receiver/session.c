@@ -342,6 +342,31 @@ static int transfer(session_state *s)
     }
 }
 
+/*
+ * FIN_ACK and ERR can be lost like any datagram. Instead of retransmitting
+ * blindly, stay reachable and answer every further packet from the sender
+ * with the same final reply.
+ *
+ * The sender retransmits at least every UFT_RTO_MAX_MS while it still waits,
+ * so twice that in silence means it either got the reply or gave up. Waiting
+ * the full SESSION_IDLE_S would pin a finished child for a minute, and
+ * MAX_SESSIONS (#13) counts lingering children like active ones.
+ */
+static void linger(session_state *s)
+{
+    uint8_t buf[UFT_MAX_DATAGRAM];
+    uft_packet p;
+
+    for (;;) {
+        uint64_t deadline = now_ms() + UFT_RTO_MAX_MS * 2ULL;
+        if (recv_valid(s, buf, sizeof buf, deadline, &p) != 1) return;
+
+        LOG_DEBUG("session %08x: repeating the final reply for a late %s",
+                  s->sid, uft_type_name(p.type));
+        net_send(s->fd, s->peer, s->final, s->final_len);
+    }
+}
+
 int session_run(int data_fd, const struct sockaddr_in *peer,
                 uint32_t session_id, const uft_hello *hello,
                 const char *directory)
@@ -365,6 +390,8 @@ int session_run(int data_fd, const struct sockaddr_in *peer,
     int rc = open_part(&s);
     if (rc == KEEP_GOING) rc = transfer(&s);
 
+    if (s.final_len > 0) linger(&s);
     if (s.part_fd >= 0) close(s.part_fd);
+    
     return rc == DONE ? 0 : -1;
 }
