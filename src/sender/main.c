@@ -83,16 +83,16 @@ static int parse_port(const char *s, uint16_t *out)
  *
  * Compares the session ID and sequence number of the reply to expect_sid and
  * expect_seq. If expect_sid is 0, the session ID is not checked.
- * 
- * 
+ *
+ *
  * Returns SENDER_EXIT_OK on success, otherwise a SENDER_EXIT_* code.
  */
 static int send_and_await(int fd, const struct sockaddr_in *peer,
                           const uint8_t *pkt, size_t len,
                           uint8_t expect_type, uint64_t expect_seq,
                           uint32_t expect_sid,
-                          uft_packet *reply, uint8_t *reply_buf, 
-                          size_t reply_cap, 
+                          uft_packet *reply, uint8_t *reply_buf,
+                          size_t reply_cap,
                           unsigned long *retransmits)
 {
     unsigned rto = UFT_RTO_INITIAL_MS; // initial 500ms
@@ -298,6 +298,115 @@ static int build_hello(int file_fd, const char *path, uft_hello *hello)
     return SENDER_EXIT_OK;
 }
 
+static int send_block(int fd, const struct sockaddr_in *peer, int file_fd,
+                      uint32_t sid, uint64_t n, uint16_t block_size,
+                      uint64_t file_size, unsigned long *retransmits)
+{
+    uint8_t payload[UFT_BLOCK_SIZE];
+    uint8_t out[UFT_MAX_DATAGRAM];
+    uint8_t in[UFT_MAX_DATAGRAM];
+
+    uint64_t off = n * block_size;
+    uint64_t remaining = file_size - off;
+    size_t len = remaining < block_size ? (size_t)remaining : block_size;
+
+    /* pread may return short: loop on the remainder. */
+    size_t got = 0;
+    while (got < len)
+    {
+        ssize_t r = pread(file_fd, payload + got, len - got, (off_t)(off + got));
+        if (r < 0)
+        {
+            if (errno == EINTR)
+                continue;
+            LOG_ERROR("read block %" PRIu64 ": %s", n, strerror(errno));
+            return SENDER_EXIT_FILE_IO;
+        }
+        if (r == 0)
+        {
+            LOG_ERROR("file shrank while sending (block %" PRIu64 ")", n);
+            return SENDER_EXIT_FILE_IO;
+        }
+        got += (size_t)r;
+    }
+
+    uft_packet p = {
+        .type = UFT_DATA, .flags = 0, .payload_len = (uint16_t)len, .session_id = sid, .seq = n, .payload = payload};
+    ssize_t plen = uft_pack(&p, out, sizeof out);
+    if (plen < 0)
+    {
+        LOG_ERROR("failed to pack DATA %" PRIu64, n);
+        return SENDER_EXIT_PROTOCOL;
+    }
+
+    uft_packet reply;
+    return send_and_await(fd, peer, out, (size_t)plen,
+                          UFT_ACK, n, sid,
+                          &reply, in, sizeof in, retransmits);
+}
+
+static void print_progress(uint64_t sent_bytes, uint64_t file_size,
+                           uint64_t t0, unsigned long retx)
+{
+    double secs = (double)(now_ms() - t0) / 1000.0;
+    double mbps = secs > 0 ? ((double)sent_bytes / 1048576.0) / secs : 0.0;
+    double pct = file_size ? 100.0 * (double)sent_bytes / (double)file_size : 100.0;
+    fprintf(stdout, "\r%5.1f%%  %6.2f MB/s  retransmissions: %lu", pct, mbps, retx);
+    fflush(stdout);
+}
+
+static int sender_run(int fd, const struct sockaddr_in *peer, int file_fd,
+                      uint32_t session_id, uint64_t file_size,
+                      uint16_t block_size, uint64_t resume_from)
+{
+    if (block_size == 0 || block_size > UFT_BLOCK_SIZE)
+    {
+        LOG_ERROR("receiver proposed invalid block size %u", block_size);
+        return SENDER_EXIT_PROTOCOL;
+    }
+
+    uint64_t total = (file_size + block_size - 1) / block_size;
+    if (resume_from > total)
+    {
+        LOG_ERROR("resume_from %" PRIu64 " is beyond the file (%" PRIu64 " blocks)",
+                  resume_from, total);
+        return SENDER_EXIT_PROTOCOL;
+    }
+
+    const bool tty = isatty(STDOUT_FILENO);
+    unsigned long retx = 0;
+    const uint64_t t0 = now_ms();
+    uint64_t last_draw = 0;
+
+    for (uint64_t n = resume_from; n < total; n++)
+    {
+        int rc = send_block(fd, peer, file_fd, session_id, n, block_size,
+                            file_size, &retx);
+        if (rc != SENDER_EXIT_OK)
+        {
+            if (tty)
+                fputc('\n', stdout);
+            return rc;
+        }
+
+        uint64_t now = now_ms();
+        if (tty && (now - last_draw >= 100 || n + 1 == total))
+        {
+            uint64_t remaining_bytes = file_size - resume_from * block_size;
+            uint64_t done = (n + 1 - resume_from) * block_size;
+            if (done > remaining_bytes)
+                done = remaining_bytes;
+            print_progress(done, remaining_bytes, t0, retx);
+            last_draw = now;
+        }
+    }
+
+    if (tty)
+        fputc('\n', stdout);
+    LOG_INFO("all blocks acknowledged (%lu retransmissions)", retx);
+    return SENDER_EXIT_OK;
+}
+
 int main(int argc, char **argv)
 {
     uft_log_init("sender");
@@ -354,8 +463,8 @@ int main(int argc, char **argv)
     LOG_INFO("sending HELLO to %s:%u", server_ip, port);
 
     rc = send_and_await(fd, &peer, out, (size_t)len,
-                          UFT_HELLO_ACK, 0, 0,
-                          &reply, in, sizeof in, NULL);
+                        UFT_HELLO_ACK, 0, 0,
+                        &reply, in, sizeof in, NULL);
 
     if (rc != SENDER_EXIT_OK)
         goto done;
@@ -370,16 +479,10 @@ int main(int argc, char **argv)
     LOG_INFO("HELLO_ACK: session=%08x data_port=%u block_size=%u "
              "resume_from=%" PRIu64,
              ack.session_id, ack.data_port, ack.block_size, ack.resume_from);
-    
-    if (hello.file_size == 0) {
-        LOG_INFO("file is empty, skipping data loop");
-        // TODO(#9): jump straight to FIN
-    } else {
-        /* TODO(#18 step 7): rebuild `peer` with ack.data_port, then
-         *   for (n = ack.resume_from; n < total_blocks; n++) send_block(...);
-         * followed by FIN / FIN_ACK. */
-        LOG_INFO("handshake complete; data transfer not implemented yet");
 
+    /* Handshake done: from here on every packet goes to the ephemeral
+     * port, not to 9000. The child process pins our source address, so we
+     * keep using the same socket (fd). Only the destination port changes. */
     if (ack.data_port == 0)
     {
         LOG_ERROR("HELLO_ACK carries an invalid data port");
@@ -389,8 +492,6 @@ int main(int argc, char **argv)
     peer.sin_port = htons(ack.data_port);
     LOG_INFO("switching to data port %u", ack.data_port);
 
-    net_send(fd, &peer, out, (size_t)len);  // TODO: remove this line
-
     if (hello.file_size == 0)
     {
         LOG_INFO("file is empty, skipping data loop");
@@ -398,10 +499,11 @@ int main(int argc, char **argv)
     }
     else
     {
-        /* TODO(#18 step 7):
-         *   for (n = ack.resume_from; n < total_blocks; n++) send_block(...);
-         * followed by FIN / FIN_ACK. */
-        LOG_INFO("handshake complete; data transfer not implemented yet");
+        rc = sender_run(fd, &peer, file_fd, ack.session_id, hello.file_size,
+                        ack.block_size, ack.resume_from);
+        if (rc != SENDER_EXIT_OK)
+            goto done;
+        /* TODO(#9): send FIN (seq = total_blocks), wait for FIN_ACK */
     }
 
 done:
