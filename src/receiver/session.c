@@ -226,8 +226,14 @@ static int on_data(session_state *s, const uft_packet *p)
         return KEEP_GOING;
     }
 
-    /* TODO(#8): else if (p->seq + 1 == s->expected) -> re-ACK, do NOT write.
-     * Written as `seq + 1` because `expected - 1` underflows at expected == 0. */
+    /* Our ACK for the previous block was lost and the sender retransmitted it.
+     * The block is already on disk: confirm again, do NOT write it again.
+     * Without this, the sender retries until it gives up -- a transfer that
+     * fails because a success was lost. */
+    if (s->expected > 0 && p->seq == s->expected - 1) {
+        send_ack(s, p->seq);
+        return KEEP_GOING;
+    }
 
     LOG_DEBUG("session %08x: ignoring DATA %" PRIu64 " (expected %" PRIu64 ")",
               s->sid, p->seq, s->expected);
