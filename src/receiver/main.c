@@ -213,13 +213,22 @@ int main(int argc, char **argv)
             /*
             * Ctrl-C is delivered to the whole foreground process group, and the handler
             * was inherited through fork(). An in-flight transfer must not die with the
-            * parent, so the child opts out of SIGINT. SIGTERM is left alone: sending it
-            * to a specific child is a deliberate request to stop that transfer.
+            * parent, so the child opts out of SIGINT.
             */
             struct sigaction ignore_stop_sa;
             memset(&ignore_stop_sa, 0, sizeof ignore_stop_sa);
             ignore_stop_sa.sa_handler = SIG_IGN;
             sigaction(SIGINT, &ignore_stop_sa, NULL);
+
+            /*
+            * on_stop was inherited for SIGTERM too, and in the child it only sets a
+            * flag nobody reads: the signal would be swallowed. Restore the default,
+            * so SIGTERM to a specific child really is a request to stop that transfer.
+            */
+            struct sigaction default_sa;
+            memset(&default_sa, 0, sizeof default_sa);
+            default_sa.sa_handler = SIG_DFL;
+            sigaction(SIGTERM, &default_sa, NULL);
 
             srand((unsigned int)time(NULL) ^ (unsigned int)getpid());
             int rc = session_run(data_fd, &from, ack.session_id, &hello, dir);
