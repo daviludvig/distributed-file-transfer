@@ -46,11 +46,19 @@ enum sender_exit
     SENDER_EXIT_PROTOCOL = 12 /* malformed reply */
 };
 
+/**
+ * Print the usage message and exit.
+ * @param argv0 The program name (argv[0]).
+ */
 static void usage(const char *argv0)
 {
     fprintf(stderr, "usage: %s <server-ipv4> <path/to/file> [-p PORT]\n", argv0);
 }
 
+/**
+ * Get the current time in milliseconds.
+ * @return The current time in milliseconds.
+ */
 static uint64_t now_ms(void)
 {
     struct timespec ts;
@@ -58,13 +66,23 @@ static uint64_t now_ms(void)
     return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
 }
 
+/**
+ * Parse a port number from a string.
+ * @param s The string to parse.
+ * @param out The parsed port number.
+ * @return 0 on success, -1 on failure.
+ */
 static int parse_port(const char *s, uint16_t *out)
 {
     char *end;
     errno = 0;
-    long v = strtol(s, &end, 10);
+    long v = strtol(s, &end, 10); // parse the string as a long integer in base 10
+
+    // v is the parsed value, end points to the first character after the number, 
+    // and errno is set if an error occurred during parsing
     if (errno != 0 || end == s || *end != '\0' || v < 1 || v > 65535)
         return -1;
+
     *out = (uint16_t)v;
     return 0;
 }
@@ -173,7 +191,12 @@ static int send_and_await(int fd, const struct sockaddr_in *peer,
 
             // checks if the received packet is of the expected type
             if (reply->type != expect_type || reply->seq != expect_seq)
-            { // catches stale ACKs or unexpected packet types, which may indicate a protocol error or a misbehaving peer
+            {
+                // Compares the type and sequence number of the received packet with the expected values. 
+                // If they do not match, it logs a warning and continues waiting for the correct packet. 
+                // This is important to ensure that the sender only processes valid responses from the 
+                // receiver, maintaining the integrity of the communication protocol.
+                // catches stale ACKs or unexpected packet types, which may indicate a protocol error or a misbehaving peer
                 LOG_WARN("ignoring %s seq %" PRIu64 " (want %s seq %" PRIu64 ")",
                          uft_type_name(reply->type), reply->seq,
                          uft_type_name(expect_type), expect_seq);
@@ -198,6 +221,15 @@ static int send_and_await(int fd, const struct sockaddr_in *peer,
     return SENDER_EXIT_TIMEOUT; // failed after maximum retries
 }
 
+/**
+ * Parses the command-line arguments.
+ * @param argc The number of command-line arguments.
+ * @param argv The array of command-line arguments.
+ * @param server_ip A pointer to the server IP address.
+ * @param path A pointer to the file path.
+ * @param port A pointer to the port number.
+ * @return 0 on success, or a negative error code on failure.
+ */
 static int parse_args(int argc, char **argv,
                       const char **server_ip, const char **path,
                       uint16_t *port)
@@ -227,10 +259,15 @@ static int parse_args(int argc, char **argv,
     }
     return SENDER_EXIT_OK;
 }
-
+/*
+ * Opens the input file for reading.
+ * @param path The path to the file.
+ * @param file_fd A pointer to the file descriptor.
+ * @return 0 on success, or a negative error code on failure.
+ */
 static int open_input_file(const char *path, int *file_fd)
 {
-    int fd = open(path, O_RDONLY);
+    int fd = open(path, O_RDONLY); // open the file for reading only
     if (fd < 0)
     {
         if (errno == ENOENT)
