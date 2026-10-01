@@ -22,7 +22,8 @@ int meta_meta_path(char *out, size_t cap, const char *dir,
                    const char *name, uint32_t crc);
 
 int meta_load(const char *path, uft_meta *out);   /* TODO(#10) */
-int meta_store(const char *path, const uft_meta *m); /* TODO(#10) */
+/* Writes <path>.tmp, fsyncs it and renames it over <path>. 0 or -errno. */
+int meta_store(const char *path, const uft_meta *m);
 
 /* Parent-side lookup used to answer resume_from in HELLO_ACK. */
 uint64_t resume_point_for(const char *dir, const uft_hello *h);  /* TODO(#11) */
