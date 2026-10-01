@@ -166,6 +166,72 @@ static int recv_valid(session_state *s, uint8_t *buf, size_t cap,
     }
 }
 
+static void send_ack(session_state *s, uint64_t seq)
+{
+    uint8_t out[UFT_HEADER_SIZE]; /* 20 bytes */
+    uft_packet p = {
+        .type = UFT_ACK,
+        .session_id = s->sid,
+        .seq = seq,
+    };
+
+    ssize_t n = uft_pack(&p, out, sizeof out);
+    if (n > 0) net_send(s->fd, s->peer, out, (size_t)n);
+}
+
+/* pwrite may not write all bytes in one call, so it's necessary to loop until all bytes are written. */
+static int write_all(int fd, const uint8_t *buf, size_t len, off_t off)
+{
+    while (len > 0) {
+        ssize_t n = pwrite(fd, buf, len, off);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        buf += n;
+        len -= (size_t)n;
+        off += (off_t)n;
+    }
+    return 0;
+}
+
+static int on_data(session_state *s, const uft_packet *p)
+{
+    if (p->seq == s->expected && s->expected < s->total_blocks) {
+        uint64_t off = p->seq * s->block_size;
+        uint64_t want = s->hello->file_size - off;
+        if (want > s->block_size) want = s->block_size;
+
+        /* Every block is exactly block_size except the last. A wrong length
+         * that passed the CRC is a sender bug, not noise: say so now instead
+         * of letting the sender retry the same mistake ten times. */
+        if (p->payload_len != want)
+            return fail(s, UFT_ERR_BAD_REQUEST,
+                "block %" PRIu64 " has %u bytes, expected %" PRIu64,
+                p->seq, p->payload_len, want);
+
+        if (write_all(s->part_fd, p->payload, p->payload_len, (off_t)off) != 0) {
+            int e = errno;
+            return fail(s, e == ENOSPC ? UFT_ERR_NO_SPACE : UFT_ERR_IO,
+                "cannot write block %" PRIu64 ": %s", p->seq, strerror(e));
+        }
+
+        /* Write, then ACK. An ACK promises the block is on disk. */
+        s->expected++;
+        send_ack(s, p->seq);
+        LOG_DEBUG("session %08x: block %" PRIu64 "/%" PRIu64 " written, ACK sent",
+                  s->sid, p->seq, s->total_blocks);
+        return KEEP_GOING;
+    }
+
+    /* TODO(#8): else if (p->seq + 1 == s->expected) -> re-ACK, do NOT write.
+     * Written as `seq + 1` because `expected - 1` underflows at expected == 0. */
+
+    LOG_DEBUG("session %08x: ignoring DATA %" PRIu64 " (expected %" PRIu64 ")",
+              s->sid, p->seq, s->expected);
+    return KEEP_GOING;
+}
+
 /* Stop and wait, receiver side */
 static int transfer(session_state *s)
 {
@@ -186,7 +252,7 @@ static int transfer(session_state *s)
 
         int rc;
         switch (p.type) {
-            /* TODO(#18): case UFT_DATA: rc = on_data(s, &p); break; */
+            case UFT_DATA: rc = on_data(s, &p); break;
             /* TODO(#18): case UFT_FIN:  rc = on_fin(s, &p);  break; */
             default:
                 LOG_DEBUG("session %08x: ignoring %s", s->sid, uft_type_name(p.type));
