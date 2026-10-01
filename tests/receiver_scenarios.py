@@ -1,0 +1,97 @@
+"""End-to-end checks of the receiver child, driven by tests/uft_drive.py.
+
+usage (the directory must start empty):
+    ./build/receiver -p 9100 -d /tmp/uft-in &
+    python3 tests/receiver_scenarios.py 9100 /tmp/uft-in test_files
+
+Covers #18 build-order steps 7-9 plus the proposed ERR/linger contract.
+Exits non-zero if any check fails.
+"""
+import hashlib, os, struct, sys, zlib
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from uft_drive import *  # noqa: E402,F403
+
+PORT, D, SRC = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+ok = fail = 0
+def check(cond, what):
+    global ok, fail
+    cond = bool(cond)
+    print(("  [OK]    " if cond else "  [FAIL]  ") + what); ok += cond; fail += (not cond)
+def sha(b): return hashlib.sha256(b).hexdigest()
+def upload(name, data, c=None):
+    c = c or Client(PORT)
+    r = c.hello(name, data); assert r and r[1] == HELLO_ACK, r
+    n = (len(data) + 1023) // 1024
+    for i in range(n):
+        c.send(DATA, i, data[i*1024:(i+1)*1024]); a = c.recv()
+        assert a and a[1] == ACK and a[3] == i and a[2] == c.sid, (i, a)
+    c.send(FIN, n); return c, c.recv(), n
+
+print("== happy path: 12 B, 1023, 1024, 1025, 4096 random, 0 B")
+for name, data in [("small.txt", open(f"{SRC}/small.txt","rb").read()),
+                   ("b1023", os.urandom(1023)), ("b1024", os.urandom(1024)),
+                   ("b1025", os.urandom(1025)), ("random.bin", open(f"{SRC}/random.bin","rb").read()),
+                   ("empty.txt", b"")]:
+    c, r, n = upload(name, data)
+    status = struct.unpack(">H", r[4])[0] if r and r[1] == FIN_ACK else None
+    check(r and r[1] == FIN_ACK and r[3] == n and status == 0 and r[2] == c.sid,
+          f"{name}: FIN_ACK seq={n} status=0 sid matches")
+    p = f"{D}/{name}"
+    check(os.path.exists(p) and sha(open(p,"rb").read()) == sha(data), f"{name}: sha256 matches ({len(data)} B)")
+leftovers = [f for f in os.listdir(D) if f.startswith(".")]
+check(leftovers == [], f"no .part/.meta left behind {leftovers}")
+
+print("== lost FIN_ACK: a repeated FIN gets the same FIN_ACK (linger)")
+c, r, n = upload("linger.txt", b"x" * 3000)
+c.send(FIN, n); r2 = c.recv()
+check(r2 and r2[1] == FIN_ACK and r2[4] == r[4], "second FIN answered with an identical FIN_ACK")
+
+print("== .meta while transferring")
+c = Client(PORT); data = os.urandom(3 * 1024); c.hello("meta.bin", data)
+c.send(DATA, 0, data[:1024]); c.recv()
+crc = zlib.crc32(data) & 0xFFFFFFFF
+meta = open(f"{D}/.meta.bin.{crc:08x}.meta").read()
+kv = dict(l.split("=", 1) for l in meta.splitlines())
+check(list(kv) == ["version","name","size","crc32","block_size","blocks_committed","updated_at"]
+      and kv["name"] == "meta.bin" and kv["size"] == "3072" and kv["crc32"] == f"{crc:08x}"
+      and kv["blocks_committed"] == "0", "keys in PROTOCOL.md 7.1 order, committed=0 at open")
+check(os.path.getsize(f"{D}/.meta.bin.{crc:08x}.part") == 1024, ".part holds exactly block 0")
+print("== premature FIN is ignored, transfer continues")
+c.send(FIN, 3); check(c.recv() is None, "FIN at block 1/3 gets no reply")
+for i in (1, 2): c.send(DATA, i, data[i*1024:(i+1)*1024]); c.recv()
+c.send(FIN, 3); r = c.recv()
+check(r and r[1] == FIN_ACK, "FIN after the last block is answered")
+check(not os.path.exists(f"{D}/.meta.bin.{crc:08x}.meta"), ".meta unlinked after publish")
+
+print("== packets that must not touch the session")
+c = Client(PORT); data = os.urandom(2048); c.hello("junk.bin", data)
+c.send(DATA, 0, data[:1024], sid=c.sid ^ 1); check(c.recv() is None, "wrong session_id: silent drop")
+b = bytearray(pack(DATA, c.sid, 0, data[:1024])); b[30] ^= 1; c.send_raw(bytes(b))
+check(c.recv() is None, "flipped bit (CRC fails): silent drop")
+other = Client(PORT); other.sid, other.data = c.sid, c.data
+other.send(DATA, 0, data[:1024]); check(other.recv() is None and c.recv() is None, "right sid from another port: silent drop")
+c.send(DATA, 5, data[:1024]); check(c.recv() is None, "DATA beyond expected: ignored")
+crc = zlib.crc32(data) & 0xFFFFFFFF
+check(os.path.getsize(f"{D}/.junk.bin.{crc:08x}.part") == 0, "nothing was written by any of them")
+
+print("== failures end in ERR carrying the session id, repeated on demand")
+c = Client(PORT); data = os.urandom(1500); c.hello("badcrc.bin", data, crc=0xDEADBEEF)
+c.send(DATA, 0, data[:1024]); c.recv(); c.send(DATA, 1, data[1024:]); c.recv()
+c.send(FIN, 2); r = c.recv()
+check(r and r[1] == ERR and err(r)[0] == 4 and r[2] == c.sid, f"CRC mismatch -> ERR 4 with sid: {r and err(r)}")
+check(os.path.exists(f"{D}/.badcrc.bin.deadbeef.part") and not os.path.exists(f"{D}/badcrc.bin"),
+      ".part kept, nothing under the final name")
+c.send(FIN, 2); r2 = c.recv(); check(r2 and r2[4] == r[4], "retransmitted FIN gets the same ERR")
+
+c = Client(PORT); data = os.urandom(2048); c.hello("short.bin", data)
+c.send(DATA, 0, data[:512]); r = c.recv()
+check(r and r[1] == ERR and err(r)[0] == 6 and r[2] == c.sid, f"short non-final block -> ERR 6: {r and err(r)}")
+
+print("== name validation in the parent (ERR with session_id 0)")
+c = Client(PORT); r = c.hello(None, b"abc", raw_name=b"a\nblocks_committed=999")
+check(r and r[1] == ERR and err(r)[0] == 6 and r[2] == 0, "newline in name -> ERR 6, sid 0")
+r = c.hello(None, b"abc", raw_name=b"../etc/passwd")
+check(r and r[1] == ERR and err(r)[0] == 6, "path traversal still rejected")
+
+print(f"\n passed: {ok}  failed: {fail}")
+sys.exit(1 if fail else 0)

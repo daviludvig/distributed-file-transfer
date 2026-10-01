@@ -51,22 +51,8 @@ static uint32_t new_session_id(void)
 static void send_error(int fd, const struct sockaddr_in *to, uint16_t code,
                        const char *msg)
 {
-    uint8_t payload[4 + 200];
-    size_t  mlen = strlen(msg);
-    if (mlen > 200) mlen = 200;
-
-    payload[0] = (uint8_t)(code >> 8);      payload[1] = (uint8_t)code;
-    payload[2] = (uint8_t)(mlen >> 8);      payload[3] = (uint8_t)mlen;
-    memcpy(payload + 4, msg, mlen);
-
-    uft_packet p = {
-        .type = UFT_ERR, .flags = 0,
-        .payload_len = (uint16_t)(4 + mlen),
-        .session_id = 0, .seq = 0, .payload = payload
-    };
-
     uint8_t out[UFT_MAX_DATAGRAM];
-    ssize_t n = uft_pack(&p, out, sizeof out);
+    ssize_t n = uft_pack_err(out, sizeof out, 0, code, msg);
     if (n > 0) net_send(fd, to, out, (size_t)n);
 }
 
@@ -227,13 +213,22 @@ int main(int argc, char **argv)
             /*
             * Ctrl-C is delivered to the whole foreground process group, and the handler
             * was inherited through fork(). An in-flight transfer must not die with the
-            * parent, so the child opts out of SIGINT. SIGTERM is left alone: sending it
-            * to a specific child is a deliberate request to stop that transfer.
+            * parent, so the child opts out of SIGINT.
             */
             struct sigaction ignore_stop_sa;
             memset(&ignore_stop_sa, 0, sizeof ignore_stop_sa);
             ignore_stop_sa.sa_handler = SIG_IGN;
             sigaction(SIGINT, &ignore_stop_sa, NULL);
+
+            /*
+            * on_stop was inherited for SIGTERM too, and in the child it only sets a
+            * flag nobody reads: the signal would be swallowed. Restore the default,
+            * so SIGTERM to a specific child really is a request to stop that transfer.
+            */
+            struct sigaction default_sa;
+            memset(&default_sa, 0, sizeof default_sa);
+            default_sa.sa_handler = SIG_DFL;
+            sigaction(SIGTERM, &default_sa, NULL);
 
             srand((unsigned int)time(NULL) ^ (unsigned int)getpid());
             int rc = session_run(data_fd, &from, ack.session_id, &hello, dir);

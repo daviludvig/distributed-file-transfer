@@ -100,7 +100,8 @@ offset  size  field
      8     4  file_crc32   uint32  CRC-32 over the entire file content
     12     2  block_size   uint16  payload size the sender proposes
     14     2  name_len     uint16  1 .. MAX_NAME_LEN
-    16     N  name         bytes   basename, not NUL-terminated, no '/' allowed
+    16     N  name         bytes   basename, not NUL-terminated, no '/' and no
+                                   control bytes (< 0x20, 0x7f)
 ```
 
 `file_crc32` is the **file identity**. See §6.
@@ -132,8 +133,11 @@ Empty payload.
 
 ```
 offset  size  field
-     0     2  status       uint16  0 = stored successfully, else an ERR code
+     0     2  status       uint16  always 0 in v1
 ```
+
+Failures travel as ERR (§3.7), so a v1 FIN_ACK always carries `0`. A sender
+MUST treat a non-zero status as failure, so a later version can use the field.
 
 ### 3.6 ERR payload
 
@@ -158,8 +162,22 @@ offset  size  field
 |    8 | `INTERNAL`         | The receiver could not set up the session (socket, bind, fork).  |
 
 
-ERR is terminal: the receiver child exits after sending it (retransmitting it
-up to 3 times is allowed, since ERR itself can be lost).
+**ERR rules.**
+
+1. **ERR carries the `session_id` of the session it ends.** The control port,
+   which answers before any session exists, sends `0`.
+2. **ERR is the only failure channel.** FIN_ACK means success; its `status` is
+   always `0` in v1 (§3.5).
+3. **The final reply is repeated on demand.** ERR is terminal. The child keeps
+   it as its final reply and, instead of retransmitting blindly, answers every
+   further packet of the session with the same datagram until
+   `2 × RTO_MAX_MS` (8 s) of silence. FIN_ACK is repeated the same way
+   (§7.3), so a duplicate FIN_ACK after a retransmitted FIN is normal, not an
+   error.
+
+A sender that is still waiting retransmits at least every `RTO_MAX_MS`, so two
+of those in silence mean it either got the reply or gave up. Waiting the full
+`SESSION_IDLE_S` instead would pin every finished child for a minute.
 
 ---
 
@@ -355,14 +373,15 @@ On FIN, in this order:
 1. `fsync` the `.part`.
 2. Verify the on-disk size equals `size`.
 3. Stream the `.part` through the 32 KB buffer and recompute CRC-32.
-4. On mismatch → `ERR CRC_MISMATCH`, keep the `.part` (it may be resumable), exit.
+4. On mismatch → `ERR CRC_MISMATCH`, keep the `.part` (it may be resumable),
+   linger (§3.7), exit.
 5. Resolve the destination name: if `D/report.pdf` exists, try
    `report (1).pdf`, `report (2).pdf`, … up to 999.
 6. `rename()` the `.part` to the destination. `rename` within one filesystem is
    atomic, so a reader never sees a half file under the final name.
 7. `unlink()` the `.meta`.
-8. Send `FIN_ACK status=0`, retransmitting on further FINs (the sender's FIN_ACK
-   may have been lost) for up to `SESSION_IDLE_S`, then exit.
+8. Send `FIN_ACK status=0`. Keep it as the final reply and linger (§3.7), then
+   exit.
 
 Step 7 before step 8 matters: if we ACKed first and crashed, a stale `.meta`
 would make the web server report a completed file as still transferring.
