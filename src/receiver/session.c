@@ -34,6 +34,9 @@ typedef struct {
     uint64_t total_blocks;
     uint64_t expected; /* next block needed; all below already are in disk */
 
+    uint64_t blocks_written; /* debug counters */
+    uint64_t duplicates;
+
     int part_fd;
     char part_path[PATH_MAX];
     char meta_path[PATH_MAX];
@@ -220,6 +223,7 @@ static int on_data(session_state *s, const uft_packet *p)
 
         /* Write, then ACK. An ACK promises the block is on disk. */
         s->expected++;
+        s->blocks_written++;
         send_ack(s, p->seq);
         LOG_DEBUG("session %08x: block %" PRIu64 "/%" PRIu64 " written, ACK sent",
                   s->sid, p->seq, s->total_blocks);
@@ -231,6 +235,7 @@ static int on_data(session_state *s, const uft_packet *p)
      * Without this, the sender retries until it gives up -- a transfer that
      * fails because a success was lost. */
     if (s->expected > 0 && p->seq == s->expected - 1) {
+        s->duplicates++;
         send_ack(s, p->seq);
         return KEEP_GOING;
     }
@@ -395,6 +400,10 @@ int session_run(int data_fd, const struct sockaddr_in *peer,
 
     int rc = open_part(&s);
     if (rc == KEEP_GOING) rc = transfer(&s);
+
+    LOG_INFO("session %08x: %" PRIu64 " blocks written, %" PRIu64
+             " retransmitted blocks re-acknowledged without writing",
+             s.sid, s.blocks_written, s.duplicates);
 
     if (s.final_len > 0) linger(&s);
     if (s.part_fd >= 0) close(s.part_fd);
