@@ -33,6 +33,19 @@ static uint64_t get_u64(const uint8_t *p)
     return v;
 }
 
+/* This function serializes a uft_packet structure into a byte buffer, 
+ * preparing the packet for transmission over the network. 
+ * It returns the total number of bytes written to the buffer, or -1 if 
+ * the payload length exceeds UFT_BLOCK_SIZE or if the provided buffer 
+ * capacity is insufficient. The CRC32 checksum is computed over the 
+ * entire packet, with the CRC field zeroed during computation. 4
+ * 
+ * @param p Pointer to the uft_packet structure to be packed.
+ * @param out Pointer to the output buffer where the packed data will be stored.
+ * @param cap The capacity of the output buffer in bytes.
+ * 
+ * @return The total number of bytes written to the output buffer, or -1 on error
+*/
 ssize_t uft_pack(const uft_packet *p, uint8_t *out, size_t cap)
 {
     if (p->payload_len > UFT_BLOCK_SIZE) return -1;
@@ -54,6 +67,22 @@ ssize_t uft_pack(const uft_packet *p, uint8_t *out, size_t cap)
     return (ssize_t)total;
 }
 
+/* This function deserializes a byte buffer into a uft_packet structure, 
+ * validating the packet's integrity and correctness. It checks for 
+ * sufficient length, validates the payload length, computes and verifies 
+ * the CRC32 checksum, and ensures the message type is recognized. 
+ * 
+ * @param in Pointer to the input buffer containing the packed data.
+ * @param len The length of the input buffer in bytes.
+ * @param out Pointer to the uft_packet structure where the unpacked data will be stored.
+ * 
+ * @return 0 on success, or a negative error code indicating the type of failure:
+ *         UFT_E_SHORT   - fewer bytes than a header
+ *         UFT_E_LENGTH  - payload_len disagrees with the datagram size
+ *         UFT_E_CRC     - checksum mismatch
+ *         UFT_E_TYPE    - unknown or unexpected message type
+ *         UFT_E_PAYLOAD - malformed payload for this type
+*/
 int uft_unpack(const uint8_t *in, size_t len, uft_packet *out)
 {
     /* Validation order matters: never let a malformed datagram advance

@@ -370,6 +370,15 @@ int main(int argc, char **argv)
     LOG_INFO("HELLO_ACK: session=%08x data_port=%u block_size=%u "
              "resume_from=%" PRIu64,
              ack.session_id, ack.data_port, ack.block_size, ack.resume_from);
+    
+    if (hello.file_size == 0) {
+        LOG_INFO("file is empty, skipping data loop");
+        // TODO(#9): jump straight to FIN
+    } else {
+        /* TODO(#18 step 7): rebuild `peer` with ack.data_port, then
+         *   for (n = ack.resume_from; n < total_blocks; n++) send_block(...);
+         * followed by FIN / FIN_ACK. */
+        LOG_INFO("handshake complete; data transfer not implemented yet");
 
     if (ack.data_port == 0)
     {
