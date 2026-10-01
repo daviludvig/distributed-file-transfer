@@ -266,7 +266,7 @@ static int finish(session_state *s)
         return fail(s, UFT_ERR_CRC_MISMATCH,
                     "size on disk is %lld, HELLO said %" PRIu64,
                     (long long)st.st_size, s->hello->file_size);
-    
+
     uint64_t size;
     uint32_t crc;
     if (crc32_file(s->part_fd, &size, &crc) != 0)
@@ -278,7 +278,7 @@ static int finish(session_state *s)
     char dest[PATH_MAX];
     if (publish_part(s, dest, sizeof dest) != 0)
         return fail(s, UFT_ERR_IO, "cannot publish the file: %s", strerror(errno));
-    
+
     /* Before FIN_ACK: if we die between the two, the file is stored and
     the web server does not report it as transferring forever */
     if (unlink(s->meta_path) != 0)
@@ -392,6 +392,6 @@ int session_run(int data_fd, const struct sockaddr_in *peer,
 
     if (s.final_len > 0) linger(&s);
     if (s.part_fd >= 0) close(s.part_fd);
-    
+
     return rc == DONE ? 0 : -1;
 }
