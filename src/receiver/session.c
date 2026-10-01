@@ -1,4 +1,5 @@
 #include "receiver/session.h"
+#include "common/crc32.h"
 #include "common/log.h"
 #include "common/net.h"
 #include "receiver/meta.h"
@@ -10,6 +11,7 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -232,6 +234,84 @@ static int on_data(session_state *s, const uft_packet *p)
     return KEEP_GOING;
 }
 
+/*
+ * Moves the verified .part to its final name. rename(2) within one
+ * filesystem is atomic: an observer sees no file or the whole file.
+ *
+ * TODO(#9): rename() silently replaces an existing destination. #9 turns this
+ * into a loop over "name", "name (1)", ... using link() + unlink(), which
+ * fails with EEXIST instead of overwriting. Choosing the name and publishing
+ * stay one step, so two sessions can never pick the same free name.
+ */
+static int publish_part(session_state *s, char *dest, size_t cap)
+{
+    int n = snprintf(dest, cap, "%s/%s", s->dir, s->hello->name);
+    if (n < 0 || (size_t)n >= cap) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+    return rename(s->part_path, dest);
+}
+
+/* Any failure ends in ERR and keeps the .part. */
+static int finish(session_state *s)
+{
+    if (checkpoint(s) != 0)
+        return fail(s, UFT_ERR_IO, "cannot sync before verifying: %s", strerror(errno));
+
+    struct stat st;
+    if (fstat(s->part_fd, &st) != 0)
+        return fail(s, UFT_ERR_IO, "cannot stat .part: %s", strerror(errno));
+    if ((uint64_t)st.st_size != s->hello->file_size)
+        return fail(s, UFT_ERR_CRC_MISMATCH,
+                    "size on disk is %lld, HELLO said %" PRIu64,
+                    (long long)st.st_size, s->hello->file_size);
+    
+    uint64_t size;
+    uint32_t crc;
+    if (crc32_file(s->part_fd, &size, &crc) != 0)
+        return fail(s, UFT_ERR_IO, "cannot read back the .part file: %s", strerror(errno));
+    if (crc != s->hello->file_crc32)
+        return fail(s, UFT_ERR_CRC_MISMATCH,
+                    "file crc32 is %08x, HELLO said %08x", crc, s->hello->file_crc32);
+
+    char dest[PATH_MAX];
+    if (publish_part(s, dest, sizeof dest) != 0)
+        return fail(s, UFT_ERR_IO, "cannot publish the file: %s", strerror(errno));
+    
+    /* Before FIN_ACK: if we die between the two, the file is stored and
+    the web server does not report it as transferring forever */
+    if (unlink(s->meta_path) != 0)
+        LOG_WARN("session %08x: cannot remove %s: %s", s->sid, s->meta_path, strerror(errno));
+
+    /* Failures travel as ERR, so a v1 FIN_ACK always says 0 */
+    uint8_t status[2] = {0, 0};
+    uft_packet p = {
+        .type = UFT_FIN_ACK,
+        .payload_len = sizeof status,
+        .session_id = s->sid,
+        .seq = s->total_blocks,
+        .payload = status,
+    };
+    send_final(s, uft_pack(&p, s->final, sizeof s->final));
+
+    LOG_INFO("session %08x: stored %s, %" PRIu64 " bytes, crc32=%08x in %" PRIu64 " blocks",
+             s->sid, dest, size, crc, s->total_blocks);
+    return DONE;
+}
+
+static int on_fin(session_state *s, const uft_packet *p)
+{
+    /* A FIN before the last block, or with a different block count, means
+     * the sender is confused. Keep waiting for the blocks we still need. */
+    if (p->seq != s->total_blocks || s->expected != s->total_blocks) {
+        LOG_WARN("session %08x: ignoring FIN %" PRIu64 " at block %" PRIu64 "/%" PRIu64,
+                 s->sid, p->seq, s->expected, s->total_blocks);
+        return KEEP_GOING;
+    }
+    return finish(s);
+}
+
 /* Stop and wait, receiver side */
 static int transfer(session_state *s)
 {
@@ -253,7 +333,7 @@ static int transfer(session_state *s)
         int rc;
         switch (p.type) {
             case UFT_DATA: rc = on_data(s, &p); break;
-            /* TODO(#18): case UFT_FIN:  rc = on_fin(s, &p);  break; */
+            case UFT_FIN:  rc = on_fin(s, &p);  break;
             default:
                 LOG_DEBUG("session %08x: ignoring %s", s->sid, uft_type_name(p.type));
                 rc = KEEP_GOING;
