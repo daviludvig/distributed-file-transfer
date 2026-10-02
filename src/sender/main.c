@@ -27,6 +27,7 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#include <stdbool.h>
 
 #define MAX_FILE_SIZE (1024ULL * 1024ULL * 1024ULL) /* 1 GiB, per the brief */
 
@@ -78,7 +79,7 @@ static int parse_port(const char *s, uint16_t *out)
     errno = 0;
     long v = strtol(s, &end, 10); // parse the string as a long integer in base 10
 
-    // v is the parsed value, end points to the first character after the number, 
+    // v is the parsed value, end points to the first character after the number,
     // and errno is set if an error occurred during parsing
     if (errno != 0 || end == s || *end != '\0' || v < 1 || v > 65535)
         return -1;
@@ -192,9 +193,9 @@ static int send_and_await(int fd, const struct sockaddr_in *peer,
             // checks if the received packet is of the expected type
             if (reply->type != expect_type || reply->seq != expect_seq)
             {
-                // Compares the type and sequence number of the received packet with the expected values. 
-                // If they do not match, it logs a warning and continues waiting for the correct packet. 
-                // This is important to ensure that the sender only processes valid responses from the 
+                // Compares the type and sequence number of the received packet with the expected values.
+                // If they do not match, it logs a warning and continues waiting for the correct packet.
+                // This is important to ensure that the sender only processes valid responses from the
                 // receiver, maintaining the integrity of the communication protocol.
                 // catches stale ACKs or unexpected packet types, which may indicate a protocol error or a misbehaving peer
                 LOG_WARN("ignoring %s seq %" PRIu64 " (want %s seq %" PRIu64 ")",
@@ -308,6 +309,43 @@ static int open_input_file(const char *path, int *file_fd)
     return SENDER_EXIT_OK;
 }
 
+/* Returns the number of blocks needed to store a file of the given size.
+ * If the file is empty, returns 0
+ */
+static uint64_t blocks_for(uint64_t file_size, uint16_t block_size)
+{
+    return (file_size + block_size - 1) / block_size;
+}
+
+/* Validates the HELLO_ACK received from the receiver, in the uft_hello_ack structure.
+ * The HELLO_ACK comes from the network: check it before using it.
+ * session_id 0 is reserved for HELLO, and send_and_await skips the session
+ * check when expect_sid == 0, so a 0 here would silently disable filtering.
+ * data_port 0 is invalid, and block_size 0 or > UFT_BLOCK_SIZE is invalid.
+ *
+ * @param ack The uft_hello_ack structure to validate.
+ * @return SENDER_EXIT_OK on success, otherwise a SENDER_EXIT_* code.
+ */
+static int validate_ack(const uft_hello_ack *ack)
+{
+    if (ack->session_id == 0)
+    {
+        LOG_ERROR("HELLO_ACK carries session_id 0");
+        return SENDER_EXIT_PROTOCOL;
+    }
+    if (ack->data_port == 0)
+    {
+        LOG_ERROR("HELLO_ACK carries an invalid data port");
+        return SENDER_EXIT_PROTOCOL;
+    }
+    if (ack->block_size == 0 || ack->block_size > UFT_BLOCK_SIZE)
+    {
+        LOG_ERROR("HELLO_ACK carries an invalid block size %u", ack->block_size);
+        return SENDER_EXIT_PROTOCOL;
+    }
+    return SENDER_EXIT_OK;
+}
+
 static int build_hello(int file_fd, const char *path, uft_hello *hello)
 {
     memset(hello, 0, sizeof *hello);
@@ -335,6 +373,22 @@ static int build_hello(int file_fd, const char *path, uft_hello *hello)
     return SENDER_EXIT_OK;
 }
 
+/** Sends a single block of the file to the receiver.
+ *
+ * Reads block n and sends it as DATA seq=n, then waits for ACK seq=n.
+ * Memory: two datagram buffers and one block, all on the stack. The file is
+ * only touched through pread at an explicit offset, never loaded whole.
+ *
+ * @param fd The socket file descriptor.
+ * @param peer The receiver's address.
+ * @param file_fd The file descriptor of the file to send.
+ * @param sid The session ID.
+ * @param n The block number.
+ * @param block_size The size of each block.
+ * @param file_size The total size of the file.
+ * @param retransmits A pointer to the number of retransmissions.
+ * @return SENDER_EXIT_OK on success, otherwise a SENDER_EXIT_* code.
+ */
 static int send_block(int fd, const struct sockaddr_in *peer, int file_fd,
                       uint32_t sid, uint64_t n, uint16_t block_size,
                       uint64_t file_size, unsigned long *retransmits)
@@ -343,15 +397,18 @@ static int send_block(int fd, const struct sockaddr_in *peer, int file_fd,
     uint8_t out[UFT_MAX_DATAGRAM];
     uint8_t in[UFT_MAX_DATAGRAM];
 
-    uint64_t off = n * block_size;
-    uint64_t remaining = file_size - off;
-    size_t len = remaining < block_size ? (size_t)remaining : block_size;
+    // calculate offset in the file for block n; the last block may be smaller
+    // than block_size, so we calculate the remaining bytes to read and adjust
+    // the length accordingly.
+    uint64_t off = n * block_size;                                        // calculate offset in the file for block n;
+    uint64_t remaining = file_size - off;                                 // remaining bytes to read
+    size_t len = remaining < block_size ? (size_t)remaining : block_size; // adjust length for the last block
 
     /* pread may return short: loop on the remainder. */
     size_t got = 0;
     while (got < len)
     {
-        ssize_t r = pread(file_fd, payload + got, len - got, (off_t)(off + got));
+        ssize_t r = pread(file_fd, payload + got, len - got, (off_t)(off + got)); // read the block from the file at the calculated offset
         if (r < 0)
         {
             if (errno == EINTR)
@@ -368,15 +425,26 @@ static int send_block(int fd, const struct sockaddr_in *peer, int file_fd,
     }
 
     uft_packet p = {
-        .type = UFT_DATA, .flags = 0, .payload_len = (uint16_t)len, .session_id = sid, .seq = n, .payload = payload};
+        .type = UFT_DATA,
+        .flags = 0,
+        .payload_len = (uint16_t)len,
+        .session_id = sid,
+        .seq = n,
+        .payload = payload};
+
+    /** Pack the DATA packet. */
     ssize_t plen = uft_pack(&p, out, sizeof out);
     if (plen < 0)
     {
         LOG_ERROR("failed to pack DATA %" PRIu64, n);
         return SENDER_EXIT_PROTOCOL;
     }
-
+    
+    /* ACK seq=n confirms block n. A delayed ACK n-1 does not match and is
+     * ignored inside send_and_await without touching its deadline. */
     uft_packet reply;
+    uint8_t reply_buf[UFT_MAX_DATAGRAM];
+    (void)in;
     return send_and_await(fd, peer, out, (size_t)plen,
                           UFT_ACK, n, sid,
                           &reply, in, sizeof in, retransmits);
