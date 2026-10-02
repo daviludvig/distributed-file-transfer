@@ -2,7 +2,7 @@
 
 usage (the directory must start empty):
     ./build/receiver -p 9100 -d /tmp/uft-in &
-    python3 tests/receiver_scenarios.py 9100 /tmp/uft-in test_files
+    python3 tests/receiver_scenarios.py 9100 /tmp/uft-in tests/assets
 
 Covers #18 build-order steps 7-9 plus the proposed ERR/linger contract.
 Exits non-zero if any check fails.

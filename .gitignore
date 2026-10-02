@@ -15,7 +15,6 @@ build/
 
 # test fixtures and scratch
 tests/tmp/
-testfiles/
 uploads/
 
 # report build products (keep the sources)
