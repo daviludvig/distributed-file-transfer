@@ -51,19 +51,11 @@ enum sender_exit
  * Print the usage message and exit.
  * @param argv0 The program name (argv[0]).
  */
-/**
- * Print the usage message and exit.
- * @param argv0 The program name (argv[0]).
- */
 static void usage(const char *argv0)
 {
     fprintf(stderr, "usage: %s <server-ipv4> <path/to/file> [-p PORT]\n", argv0);
 }
 
-/**
- * Get the current time in milliseconds.
- * @return The current time in milliseconds.
- */
 /**
  * Get the current time in milliseconds.
  * @return The current time in milliseconds.
@@ -75,12 +67,6 @@ static uint64_t now_ms(void)
     return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
 }
 
-/**
- * Parse a port number from a string.
- * @param s The string to parse.
- * @param out The parsed port number.
- * @return 0 on success, -1 on failure.
- */
 /**
  * Parse a port number from a string.
  * @param s The string to parse.
@@ -236,15 +222,6 @@ static int send_and_await(int fd, const struct sockaddr_in *peer,
     return SENDER_EXIT_TIMEOUT; // failed after maximum retries
 }
 
-/**
- * Parses the command-line arguments.
- * @param argc The number of command-line arguments.
- * @param argv The array of command-line arguments.
- * @param server_ip A pointer to the server IP address.
- * @param path A pointer to the file path.
- * @param port A pointer to the port number.
- * @return 0 on success, or a negative error code on failure.
- */
 /**
  * Parses the command-line arguments.
  * @param argc The number of command-line arguments.
