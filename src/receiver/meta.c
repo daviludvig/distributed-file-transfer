@@ -1,11 +1,14 @@
 #include "receiver/meta.h"
 #include "common/log.h"
 
+#include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
 #include <limits.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 
 int meta_part_path(char *out, size_t cap, const char *dir,
@@ -22,10 +25,94 @@ int meta_meta_path(char *out, size_t cap, const char *dir,
     return (n < 0 || (size_t)n >= cap) ? -1 : 0;
 }
 
+/* Unsigned decimal or hex number that must fill the whole string. strtoull
+ * alone accepts a leading '-', '+' or spaces, so the first character is
+ * checked by hand. */
+static int parse_num(const char *v, int base, uint64_t *out)
+{
+    if (!(base == 16 ? isxdigit((unsigned char)v[0]) : isdigit((unsigned char)v[0])))
+        return -1;
+    char *end;
+    errno = 0;
+    unsigned long long x = strtoull(v, &end, base);
+    if (errno != 0 || *end != '\0') return -1;
+    *out = x;
+    return 0;
+}
+
+/* The mirror of meta_store and of the web server's readMeta: one key=value
+ * per line, split on the first '=' because a name may contain '='. Unknown
+ * keys are ignored; a missing key, a bad value or another version is
+ * -EINVAL. *out is only written on success. Returns 0 or -errno. */
 int meta_load(const char *path, uft_meta *out)
 {
-    (void)path; (void)out;
-    return -ENOSYS;  /* TODO(#10): parse the key=value sidecar */
+    char buf[1024];  /* meta_store writes well under 512 bytes */
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return -errno;
+
+    size_t len = 0;
+    for (;;) {
+        ssize_t n = read(fd, buf + len, sizeof buf - 1 - len);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) { int e = errno; close(fd); return -e; }
+        if (n == 0) break;
+        len += (size_t)n;
+        if (len == sizeof buf - 1) { close(fd); return -EINVAL; }
+    }
+    close(fd);
+    buf[len] = '\0';
+
+    enum { K_VERSION = 1, K_NAME = 2, K_SIZE = 4, K_CRC = 8, K_BLOCK = 16,
+           K_COMMITTED = 32, K_UPDATED = 64, K_ALL = 127 };
+    uft_meta m;
+    memset(&m, 0, sizeof m);
+    unsigned seen = 0;
+
+    for (char *line = buf; *line != '\0'; ) {
+        char *nl = strchr(line, '\n');
+        if (nl != NULL) *nl = '\0';
+
+        char *eq = strchr(line, '=');
+        if (eq != NULL) {
+            *eq = '\0';
+            const char *k = line, *v = eq + 1;
+            uint64_t x = 0;
+            int bad = 0;
+
+            if (strcmp(k, "version") == 0) {
+                bad = parse_num(v, 10, &x) != 0 || x != 1;
+                m.version = 1; seen |= K_VERSION;
+            } else if (strcmp(k, "name") == 0) {
+                size_t n = strlen(v);
+                bad = n == 0 || n > UFT_MAX_NAME_LEN;
+                if (!bad) memcpy(m.name, v, n + 1);
+                seen |= K_NAME;
+            } else if (strcmp(k, "size") == 0) {
+                bad = parse_num(v, 10, &m.size) != 0;
+                seen |= K_SIZE;
+            } else if (strcmp(k, "crc32") == 0) {
+                bad = parse_num(v, 16, &x) != 0 || x > UINT32_MAX;
+                m.crc32 = (uint32_t)x; seen |= K_CRC;
+            } else if (strcmp(k, "block_size") == 0) {
+                bad = parse_num(v, 10, &x) != 0 || x == 0 || x > UINT16_MAX;
+                m.block_size = (uint16_t)x; seen |= K_BLOCK;
+            } else if (strcmp(k, "blocks_committed") == 0) {
+                bad = parse_num(v, 10, &m.blocks_committed) != 0;
+                seen |= K_COMMITTED;
+            } else if (strcmp(k, "updated_at") == 0) {
+                bad = parse_num(v, 10, &x) != 0 || x > INT64_MAX;
+                m.updated_at = (int64_t)x; seen |= K_UPDATED;
+            }
+            if (bad) return -EINVAL;
+        }
+
+        if (nl == NULL) break;
+        line = nl + 1;
+    }
+
+    if (seen != K_ALL) return -EINVAL;
+    *out = m;
+    return 0;
 }
 
 /* Crash-safe by construction: the text goes to "<path>.tmp", is fsync'd,
