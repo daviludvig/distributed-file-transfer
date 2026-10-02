@@ -11,7 +11,6 @@
  */
 package main
 
-
 import (
 	"bufio"
 	"encoding/json"
@@ -20,6 +19,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -27,12 +27,12 @@ import (
 )
 
 type FileInfo struct {
-	Name          string  `json:"name"`
-	Size          int64   `json:"size"`
-	Status        string  `json:"status"`
-	BytesReceived int64   `json:"bytes_received,omitempty"`
-	Progress      float64 `json:"progress,omitempty"`
-	ModifiedAt    int64   `json:"modified_at,omitempty"`
+	Name          string   `json:"name"`
+	Size          int64    `json:"size"`
+	Status        string   `json:"status"`
+	BytesReceived *int64   `json:"bytes_received,omitempty"`
+	Progress      *float64 `json:"progress,omitempty"`
+	ModifiedAt    int64    `json:"modified_at,omitempty"`
 }
 
 type Listing struct {
@@ -44,7 +44,7 @@ type Listing struct {
 // metaInfo is what the webserver takes from a .meta sidecar
 // Progress and liveness come from the .part itself
 type metaInfo struct {
-	Name string 
+	Name string
 	Size int64
 }
 
@@ -84,6 +84,36 @@ func readMeta(path string) (metaInfo, error) {
 	return metaInfo{Name: name, Size: size}, nil
 }
 
+// inProgress describes an upload from its .part and .meta pair. The .meta
+// gives the identity (name, declared size); the .part gives the progress,
+// because its size grows with every block written in order.
+func inProgress(dir, partName string) (FileInfo, bool) {
+	partPath := filepath.Join(dir, partName)
+	meta, err := readMeta(strings.TrimSuffix(partPath, ".part") + ".meta")
+	if err != nil {
+		return FileInfo{}, false // no usable .meta: skip rather than guess
+	}
+	st, err := os.Stat(partPath)
+	if err != nil {
+		return FileInfo{}, false // published under its final name meanwhile
+	}
+
+	received := min(st.Size(), meta.Size)
+	progress := 0.0
+	if meta.Size > 0 {
+		progress = float64(received) / float64(meta.Size)
+	}
+
+	return FileInfo{
+		Name:          meta.Name,
+		Size:          meta.Size,
+		Status:        "transferring",
+		BytesReceived: &received,
+		Progress:      &progress,
+		ModifiedAt:    st.ModTime().Unix(),
+	}, true
+}
+
 func listFiles(dir string) (*Listing, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -99,9 +129,13 @@ func listFiles(dir string) (*Listing, error) {
 		}
 		name := e.Name()
 
-		// TODO(#14): classify ".<name>.<crc>.part" plus its ".meta" sibling
-		// as "transferring", reading name/size/blocks_committed from the meta.
+		// The receiver hides everything in flight behind a leading dot
 		if strings.HasPrefix(name, ".") {
+			if strings.HasSuffix(name, ".part") {
+				if fi, ok := inProgress(dir, name); ok {
+					files = append(files, fi)
+				}
+			}
 			continue
 		}
 
