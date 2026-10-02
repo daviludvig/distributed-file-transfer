@@ -41,6 +41,10 @@ type Listing struct {
 	Files       []FileInfo `json:"files"`
 }
 
+// staleAfter is 2 x UFT_SESSION_IDLE_S (src/common/protocol.h); keep the two
+// in step. A .part untouched for longer has no live session behind it.
+const staleAfter = 2 * 60 * time.Second
+
 // metaInfo is what the webserver takes from a .meta sidecar
 // Progress and liveness come from the .part itself
 type metaInfo struct {
@@ -104,10 +108,18 @@ func inProgress(dir, partName string) (FileInfo, bool) {
 		progress = float64(received) / float64(meta.Size)
 	}
 
+	// The child writes the .part on every block and gives up after
+	// SESSION_IDLE_S of silence. Twice that without a write means no session
+	// is behind this upload any more: it only waits for a resume.
+	status := "transferring"
+	if time.Since(st.ModTime()) > staleAfter {
+		status = "stale"
+	}
+
 	return FileInfo{
 		Name:          meta.Name,
 		Size:          meta.Size,
-		Status:        "transferring",
+		Status:        status,
 		BytesReceived: &received,
 		Progress:      &progress,
 		ModifiedAt:    st.ModTime().Unix(),

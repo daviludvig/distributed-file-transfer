@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func writeMeta(t *testing.T, body string) string {
@@ -77,5 +78,36 @@ func TestListFilesClassifies(t *testing.T) {
 		big.BytesReceived == nil || *big.BytesReceived != 1024 ||
 		big.Progress == nil || *big.Progress < 0.33 || *big.Progress > 0.34 {
 		t.Errorf("big.bin: %+v", big)
+	}
+}
+
+func TestListFilesStale(t *testing.T) {
+	dir := t.TempDir()
+	for _, n := range []string{"fresh", "old"} {
+		base := filepath.Join(dir, "."+n+".bin.00000000")
+		if err := os.WriteFile(base+".part", make([]byte, 10), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		meta := "version=1\nname=" + n + ".bin\nsize=100\n"
+		if err := os.WriteFile(base+".meta", []byte(meta), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// last write three minutes ago: past staleAfter
+	past := time.Now().Add(-3 * time.Minute)
+	if err := os.Chtimes(filepath.Join(dir, ".old.bin.00000000.part"), past, past); err != nil {
+		t.Fatal(err)
+	}
+
+	l, err := listFiles(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, f := range l.Files {
+		got[f.Name] = f.Status
+	}
+	if got["fresh.bin"] != "transferring" || got["old.bin"] != "stale" {
+		t.Errorf("statuses: %v", got)
 	}
 }
