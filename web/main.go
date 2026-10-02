@@ -13,6 +13,7 @@ package main
 
 
 import (
+	"bufio"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -20,6 +21,7 @@ import (
 	"net/http"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -37,6 +39,49 @@ type Listing struct {
 	Directory   string     `json:"directory"`
 	GeneratedAt int64      `json:"generated_at"`
 	Files       []FileInfo `json:"files"`
+}
+
+// metaInfo is what the webserver takes from a .meta sidecar
+// Progress and liveness come from the .part itself
+type metaInfo struct {
+	Name string 
+	Size int64
+}
+
+// readMeta parses a .meta sidecar. Each line is key=value, split on the first
+// '=' because a file name may itself contain '='. Unknown keys are ignored, so
+// a newer receiver can add fields. A missing key or another version is an
+// error: the caller skips the entry rather than report half of it.
+func readMeta(path string) (metaInfo, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return metaInfo{}, err
+	}
+	defer f.Close()
+
+	kv := make(map[string]string)
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		if k, v, ok := strings.Cut(sc.Text(), "="); ok {
+			kv[k] = v
+		}
+	}
+	if err := sc.Err(); err != nil {
+		return metaInfo{}, err
+	}
+
+	if kv["version"] != "1" {
+		return metaInfo{}, fmt.Errorf("%s: unsupported version %q", path, kv["version"])
+	}
+	name := kv["name"]
+	if name == "" {
+		return metaInfo{}, fmt.Errorf("%s: missing name", path)
+	}
+	size, err := strconv.ParseInt(kv["size"], 10, 64)
+	if err != nil || size < 0 {
+		return metaInfo{}, fmt.Errorf("%s: bad size %q", path, kv["size"])
+	}
+	return metaInfo{Name: name, Size: size}, nil
 }
 
 func listFiles(dir string) (*Listing, error) {
