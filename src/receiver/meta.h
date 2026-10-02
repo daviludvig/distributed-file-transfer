@@ -21,7 +21,8 @@ int meta_part_path(char *out, size_t cap, const char *dir,
 int meta_meta_path(char *out, size_t cap, const char *dir,
                    const char *name, uint32_t crc);
 
-int meta_load(const char *path, uft_meta *out);   /* TODO(#10) */
+/* Reads a sidecar written by meta_store. 0, -EINVAL if malformed, or -errno. */
+int meta_load(const char *path, uft_meta *out);
 /* Writes <path>.tmp, fsyncs it and renames it over <path>. 0 or -errno. */
 int meta_store(const char *path, const uft_meta *m);
 
