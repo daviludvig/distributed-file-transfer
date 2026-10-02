@@ -421,6 +421,8 @@ static int send_block(int fd, const struct sockaddr_in *peer, int file_fd,
             LOG_ERROR("file shrank while sending (block %" PRIu64 ")", n);
             return SENDER_EXIT_FILE_IO;
         }
+        if ((size_t)r > len - got)      /* never true on POSIX; tells gcc 15 the bound */
+            r = (ssize_t)(len - got);
         got += (size_t)r;
     }
 
@@ -439,15 +441,14 @@ static int send_block(int fd, const struct sockaddr_in *peer, int file_fd,
         LOG_ERROR("failed to pack DATA %" PRIu64, n);
         return SENDER_EXIT_PROTOCOL;
     }
-    
+
     /* ACK seq=n confirms block n. A delayed ACK n-1 does not match and is
      * ignored inside send_and_await without touching its deadline. */
     uft_packet reply;
     uint8_t reply_buf[UFT_MAX_DATAGRAM];
-    (void)in;
     return send_and_await(fd, peer, out, (size_t)plen,
                           UFT_ACK, n, sid,
-                          &reply, in, sizeof in, retransmits);
+                          &reply, in, sizeof reply_buf, retransmits);
 }
 
 static void print_progress(uint64_t sent_bytes, uint64_t file_size,
@@ -460,55 +461,146 @@ static void print_progress(uint64_t sent_bytes, uint64_t file_size,
     fflush(stdout);
 }
 
+/* This function implements the main loop of the sender, which is a
+ * stop-and-wait protocol. It sends one block at a time and waits for an
+ * acknowledgment before sending the next block. The function takes care of
+ * validating the block size and resume point, and it also handles progress
+ * reporting to the user.
+ *
+ * Stop-and-wait loop: at most one unacknowledged DATA exists at any moment.
+ * Block n+1 is only sent after ACK n arrived. RTO and retry count live
+ * inside send_and_await, so each block starts again from 500 ms.
+ *
+ * @param fd The socket file descriptor.
+ * @param peer The receiver's address.
+ * @param file_fd The file descriptor of the file to send.
+ * @param session_id The session ID.
+ * @param file_size The total size of the file.
+ * @param block_size The size of each block.
+ * @param resume_from The block number to resume from.
+ * @return SENDER_EXIT_OK on success, otherwise a SENDER_EXIT_* code.
+ */
 static int sender_run(int fd, const struct sockaddr_in *peer, int file_fd,
                       uint32_t session_id, uint64_t file_size,
-                      uint16_t block_size, uint64_t resume_from)
+                      uint16_t block_size, uint64_t resume_from,
+                      unsigned long *retx)
 {
-    if (block_size == 0 || block_size > UFT_BLOCK_SIZE)
-    {
-        LOG_ERROR("receiver proposed invalid block size %u", block_size);
-        return SENDER_EXIT_PROTOCOL;
-    }
-
-    uint64_t total = (file_size + block_size - 1) / block_size;
-    if (resume_from > total)
+    uint64_t total_blocks = blocks_for(file_size, block_size); // total number of blocks to send file
+    if (resume_from > total_blocks)
     {
         LOG_ERROR("resume_from %" PRIu64 " is beyond the file (%" PRIu64 " blocks)",
-                  resume_from, total);
+                  resume_from, total_blocks);
         return SENDER_EXIT_PROTOCOL;
     }
 
-    const bool tty = isatty(STDOUT_FILENO);
-    unsigned long retx = 0;
-    const uint64_t t0 = now_ms();
-    uint64_t last_draw = 0;
+    if (resume_from == total_blocks)
+    {
+        LOG_INFO("no blocks to send (%" PRIu64 " blocks, resume_from %" PRIu64 ")",
+                 total_blocks, resume_from);
+        return SENDER_EXIT_OK;
+    }
 
-    for (uint64_t n = resume_from; n < total; n++)
+    const bool tty = isatty(STDOUT_FILENO);                 // check if the output is a terminal for progress reporting
+    const uint64_t resume_bytes = resume_from * block_size; // bytes already sent
+    const uint64_t to_send = file_size - resume_bytes;      // bytes left to send
+    const uint64_t t0 = now_ms();                           // start time for progress reporting
+    uint64_t last_draw = 0;                                 // last time progress was drawn
+
+    for (uint64_t n = resume_from; n < total_blocks; n++)
     {
         int rc = send_block(fd, peer, file_fd, session_id, n, block_size,
-                            file_size, &retx);
+                            file_size, retx);
+
         if (rc != SENDER_EXIT_OK)
         {
             if (tty)
-                fputc('\n', stdout);
-            return rc;
+                fputc('\n', stdout); // print a newline if the output is a terminal
+            return rc;               // exit on error
         }
 
         uint64_t now = now_ms();
-        if (tty && (now - last_draw >= 100 || n + 1 == total))
+
+        // Print progress every 100 ms or on the last block
+        if (tty && (now - last_draw >= 100 || n + 1 == total_blocks))
         {
-            uint64_t remaining_bytes = file_size - resume_from * block_size;
-            uint64_t done = (n + 1 - resume_from) * block_size;
-            if (done > remaining_bytes)
-                done = remaining_bytes;
-            print_progress(done, remaining_bytes, t0, retx);
-            last_draw = now;
+            uint64_t upto = (n + 1) * block_size; // bytes sent so far
+
+            if (upto > file_size)
+                upto = file_size; // cap to total file size
+
+            print_progress(upto, file_size, t0, *retx); // print progress
+            last_draw = now;                            // update last draw time
         }
     }
 
     if (tty)
-        fputc('\n', stdout);
-    LOG_INFO("all blocks acknowledged (%lu retransmissions)", retx);
+        fputc('\n', stdout); // print a newline at the end if the output is a terminal
+
+    double secs = (double)(now_ms() - t0) / 1000.0;
+
+    LOG_INFO("all blocks acknowledged: %" PRIu64 " bytes in %.2f s (%.2f MB/s), "
+             "%lu retransmissions",
+             to_send, secs,
+             secs > 0 ? ((double)to_send / 1048576.0) / secs : 0.0, *retx);
+    return SENDER_EXIT_OK; // success
+}
+
+
+/* 
+ * Send a FIN packet to the receiver and await a FIN_ACK.
+ * 
+ * FIN carries seq = total_blocks and the receiver answers FIN_ACK with the
+ * same seq. Same retransmission policy as DATA, same function.
+ * Failures at this stage arrive as ERR, which send_and_await already turns
+ * into SENDER_EXIT_REFUSED. A non-zero status is treated as failure anyway.
+ * 
+ * @param fd The socket file descriptor.
+ * @param peer The receiver's address.
+ * @param sid The session ID.
+ * @param total_blocks The total number of blocks sent.
+ * @param retx A pointer to the number of retransmissions.
+ * @return SENDER_EXIT_OK on success, otherwise a SENDER_EXIT_* code.
+ */
+static int send_fin(int fd, const struct sockaddr_in *peer, uint32_t sid,
+                    uint64_t total_blocks, unsigned long *retx)
+{
+    uint8_t out[UFT_HEADER_SIZE]; // buffer for the FIN packet
+    uint8_t reply_buf[UFT_MAX_DATAGRAM]; // buffer for the reply packet
+    uft_packet reply; 
+
+    uft_packet p = {
+        .type = UFT_FIN,
+        .session_id = sid,
+        .seq = total_blocks};
+
+    ssize_t plen = uft_pack(&p, out, sizeof out); // pack the FIN packet into the out buffer
+    if (plen < 0)
+    {
+        LOG_ERROR("failed to pack FIN");
+        return SENDER_EXIT_PROTOCOL;
+    }
+
+    LOG_INFO("sending FIN (%" PRIu64 " blocks)", total_blocks);
+
+    // send the FIN packet and wait for a FIN_ACK reply
+    int rc = send_and_await(fd, peer, out, (size_t)plen,
+                            UFT_FIN_ACK, total_blocks, sid,
+                            &reply, reply_buf, sizeof reply_buf, retx);
+
+    if (rc != SENDER_EXIT_OK)
+        return rc;
+
+    if (reply.payload_len < 2)
+    {
+        LOG_ERROR("FIN_ACK without a status field");
+        return SENDER_EXIT_PROTOCOL;
+    }
+    uint16_t status = (uint16_t)((reply.payload[0] << 8) | reply.payload[1]);
+    if (status != 0)
+    {
+        LOG_ERROR("receiver reported failure at FIN, status %u", status);
+        return SENDER_EXIT_REFUSED;
+    }
     return SENDER_EXIT_OK;
 }
 
@@ -528,6 +620,7 @@ int main(int argc, char **argv)
     uft_packet reply;
     uft_hello_ack ack;
     ssize_t len;
+    unsigned long retx = 0; /* retransmissions across the whole run (data + FIN) */
 
     int rc = parse_args(argc, argv, &server_ip, &path, &port);
     if (rc != SENDER_EXIT_OK)
@@ -585,31 +678,35 @@ int main(int argc, char **argv)
              "resume_from=%" PRIu64,
              ack.session_id, ack.data_port, ack.block_size, ack.resume_from);
 
-    /* Handshake done: from here on every packet goes to the ephemeral
-     * port, not to 9000. The child process pins our source address, so we
-     * keep using the same socket (fd). Only the destination port changes. */
-    if (ack.data_port == 0)
-    {
-        LOG_ERROR("HELLO_ACK carries an invalid data port");
-        rc = SENDER_EXIT_PROTOCOL;
+    rc = validate_ack(&ack);
+    if (rc != SENDER_EXIT_OK)
         goto done;
-    }
+
+    /* From here on, everything is sent to the ephemeral port. The same
+    socket is used; The receiver child process pins our source address and port. */
+
     peer.sin_port = htons(ack.data_port);
     LOG_INFO("switching to data port %u", ack.data_port);
 
     if (hello.file_size == 0)
-    {
-        LOG_INFO("file is empty, skipping data loop");
-        /* TODO(#9): jump straight to FIN */
-    }
-    else
-    {
-        rc = sender_run(fd, &peer, file_fd, ack.session_id, hello.file_size,
-                        ack.block_size, ack.resume_from);
-        if (rc != SENDER_EXIT_OK)
-            goto done;
-        /* TODO(#9): send FIN (seq = total_blocks), wait for FIN_ACK */
-    }
+        LOG_INFO("file is empty, going straight to FIN");
+        
+    rc = sender_run(fd, &peer, file_fd, ack.session_id,
+                    hello.file_size, ack.block_size, ack.resume_from, &retx);
+
+    if (rc != SENDER_EXIT_OK)
+        goto done;
+    
+    
+    /* Phase 4: FIN. Without it the receiver never renames the .part into
+     * the final file. */
+    rc = send_fin(fd, &peer, ack.session_id,
+                  blocks_for(hello.file_size, ack.block_size), &retx);
+    if (rc != SENDER_EXIT_OK)
+        goto done;
+
+    LOG_INFO("upload complete: %s stored on the receiver (%lu retransmissions)",
+             hello.name, retx);
 
 done:
     if (fd >= 0)
