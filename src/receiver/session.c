@@ -224,6 +224,16 @@ static int on_data(session_state *s, const uft_packet *p)
         /* Write, then ACK. An ACK promises the block is on disk. */
         s->expected++;
         s->blocks_written++;
+
+        /* Every UFT_META_CHECKPOINT blocks, make the progress durable so a
+        * resume can start near here instead of at block 0.
+        */
+        if (s->expected % UFT_META_CHECKPOINT == 0 && checkpoint(s) != 0) {
+            int e = errno;
+            return fail(s, UFT_ERR_IO, "cannot checkpoint at block %" PRIu64 ": %s",
+                        s->expected, strerror(e));
+        }
+
         send_ack(s, p->seq);
         LOG_DEBUG("session %08x: block %" PRIu64 "/%" PRIu64 " written, ACK sent",
                   s->sid, p->seq, s->total_blocks);
