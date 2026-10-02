@@ -404,19 +404,29 @@ the protocol and not an implementation detail.
 ```json
 {
   "directory": "/home/lud/uploads",
+  "generated_at": 1790906100,
   "files": [
-    { "name": "report.pdf", "size": 1073741824, "status": "available" },
+    { "name": "report.pdf", "size": 1073741824, "status": "available",
+      "modified_at": 1790906000 },
     { "name": "video.mp4",  "size": 524288000,  "status": "transferring",
-      "bytes_received": 46206976, "progress": 0.088, "updated_at": 1757462400 }
+      "bytes_received": 46206976, "progress": 0.088, "modified_at": 1790906101 }
   ]
 }
 ```
 
-- A regular file with no leading dot → `available`, `size` from `stat`.
-- A `.part` + `.meta` pair → `transferring`, `name`/`size` from the meta,
-  `bytes_received = blocks_committed * block_size` (clamped to `size`).
-- A `.part` whose `updated_at` is older than `SESSION_IDLE_S * 2` → `stale`.
-  Optional, but it stops abandoned uploads from showing as active forever.
+- A regular file with no leading dot → `available`, `size` and `modified_at`
+  from `stat`.
+- A `.part` with a valid `.meta` beside it → `transferring`. `name` and `size`
+  come from the `.meta`; `bytes_received` is the `.part`'s size on disk
+  (clamped to `size`) and `modified_at` its last write. Blocks are written in
+  order, so the `.part` grows with every one, while `blocks_committed` only
+  moves at checkpoints.
+- The same pair whose `.part` has not been written for `2 × SESSION_IDLE_S`
+  → `stale`: the child gave up, and the upload only waits for a resume.
+- Anything else hidden (a `.meta`, a `.meta.tmp`, a `.part` without a usable
+  `.meta`) is never listed.
+- `bytes_received` and `progress` appear only on unfinished uploads, and are
+  present even when `0`.
 
 ---
 
