@@ -338,5 +338,9 @@ int control_loop(const receiver_config *cfg, int ctl_fd,
 
         handle_hello(cfg, ctl_fd, &from, who, &hello);
     }
+    /* The children are not stopped: each owns its transfer and finishes it
+     * (#5). Say how many are left, so the operator knows what is running. */
+    LOG_INFO("shutting down, %lu sessions still running until they finish or are killed",
+             active_sessions());
     return 0;
 }

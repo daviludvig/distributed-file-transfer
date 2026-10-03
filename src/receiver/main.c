@@ -54,7 +54,6 @@ int main(int argc, char **argv)
 
     control_loop(&cfg, fd, &g_stop);
 
-    LOG_INFO("shutting down, in-flight sessions will continue until they finish or are killed");
     close(fd);
     return 0;
 }
