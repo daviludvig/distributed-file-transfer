@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Acceptance test for #11 (PROTOCOL.md 6): kill -9 the sender three times
+# Acceptance test for #11: kill -9 the sender three times
 # during one upload, restart it each time, and check that every restart
 # picks up near where the last one died and the result is byte-identical.
 #
@@ -67,7 +67,7 @@ send_and_kill() {
 }
 
 # A restart must resume above 0, at or below what is on disk, and re-send
-# at most one checkpoint interval (PROTOCOL.md 7.1).
+# at most one checkpoint interval.
 check_resume() {
     local log=$1 disk=$2 from
     from=$(resume_of "$log")

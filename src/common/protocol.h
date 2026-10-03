@@ -23,7 +23,7 @@
 _Static_assert(UFT_MAX_DATAGRAM <= UFT_MEM_BUDGET,
                "datagram exceeds the 32 kB memory budget");
 
-/* Message types. See docs/PROTOCOL.md section 3. */
+/* Message types. */
 enum {
     UFT_HELLO        = 0x01,
     UFT_HELLO_ACK    = 0x02,

@@ -11,7 +11,7 @@ typedef struct {
     uint64_t size;
     uint32_t crc32;
     uint16_t block_size;
-    uint64_t blocks_committed;  /* durability watermark; see PROTOCOL.md 7.1 */
+    uint64_t blocks_committed;  /* blocks 0 .. n-1 are all on disk */
     int64_t  updated_at;
 } uft_meta;
 
