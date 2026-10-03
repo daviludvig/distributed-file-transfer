@@ -231,7 +231,22 @@ file. The parent keeps a small fixed-size table of recent handshakes keyed by
 `(source IP, source port, file_crc32, file_size)` and, on a hit, replays the
 same HELLO_ACK instead of forking. Entries expire after `SESSION_IDLE_S`.
 
-The `flock` in §7 is the second line of defence for the case the table misses.
+**Restarted sender.** A HELLO for the same file (`name`, `file_crc32`,
+`file_size`) from the same source IP but a *different* source port comes from
+a new sender process: the previous one was killed, and its child sits idle on
+the `.part` for up to `SESSION_IDLE_S`. The parent stops that child with
+`SIGTERM`, only after `waitpid(pid, WNOHANG)` confirms it is still its own
+running child, and forks a new one, which resumes from the `.meta` at once.
+The table keeps each child's pid for this. This check ignores the entry's age:
+a long transfer's handshake can be older than `SESSION_IDLE_S` while its child
+is still alive.
+
+Accepted cost: two uploads of the same file from the same host at the same
+time look like a restart. The first sender loses its session and exits with a
+timeout; the stored file is still correct.
+
+The `flock` in §7.2 is the second line of defence: another host, or an entry
+the table already evicted.
 
 ---
 
@@ -372,8 +387,11 @@ a crash.
 
 The child acquires `flock(fd, LOCK_EX | LOCK_NB)` on the `.part` descriptor
 before writing a single byte. Failure means another session owns this file:
-reply `ERR SESSION_BUSY` and exit. This covers the race where a client is killed
-and restarts before the old child's `SESSION_IDLE_S` has elapsed.
+reply `ERR SESSION_BUSY` and exit. A restart from the same host
+does not end here: the parent stopped the old child first (§4.1). That
+`SIGTERM` is asynchronous, so the new child retries the lock up to 10 times,
+50 ms apart, before answering `SESSION_BUSY`; a real conflict (another host)
+is still answered within half a second.
 
 The lock is released implicitly when the child exits, which is exactly the
 behaviour we want — no cleanup path can forget it.
