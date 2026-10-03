@@ -186,9 +186,9 @@ uint64_t resume_point_for(const char *dir, const uft_hello *h)
     /* The path already encodes name and crc32, so a disagreement here means
      * the sidecar was edited by hand or comes from another receiver build. */
     uint64_t total = (h->file_size + UFT_BLOCK_SIZE - 1) / UFT_BLOCK_SIZE;
-    if (strcmp(m.name, h->name) != 0 || 
+    if (strcmp(m.name, h->name) != 0 ||
         m.size != h->file_size ||
-        m.crc32 != h->file_crc32 || 
+        m.crc32 != h->file_crc32 ||
         m.block_size != UFT_BLOCK_SIZE ||
         m.blocks_committed > total) {
         LOG_WARN("ignoring %s: it does not match this HELLO", meta);
