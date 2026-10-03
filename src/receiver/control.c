@@ -21,6 +21,42 @@ static uint32_t new_session_id(void)
     return id;
 }
 
+/* Sessions alive right now = forked - reaped. Each counter has a single
+ * writer, so none of them needs a lock: g_reaped belongs to the SIGCHLD
+ * handler, the other two to the control loop. */
+static volatile sig_atomic_t g_reaped = 0;
+static unsigned long g_forked = 0;
+static unsigned long g_reaped_by_loop = 0;
+
+static unsigned long active_sessions(void)
+{
+    return g_forked - g_reaped_by_loop - (unsigned long)g_reaped;
+}
+
+/* Reaps every child that has exited. Signals are not queued: three children
+ * exiting together may raise a single SIGCHLD, so loop until none is left.
+ * waitpid may change errno, and the code this handler interrupted may be about
+ * to read it, so errno is put back. */
+static void on_sigchld(int sig)
+{
+    (void)sig;
+    int saved = errno;
+    while (waitpid(-1, NULL, WNOHANG) > 0)
+        g_reaped++;
+    errno = saved;
+}
+
+void control_install_sigchld(void)
+{
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = on_sigchld;
+    /* SA_RESTART: a child exiting must not make the parent's sendto or fork
+     * fail with EINTR. SA_NOCLDSTOP: a stopped child is not a finished one. */
+    sa.sa_flags = SA_RESTART | SA_NOCLDSTOP;
+    sigaction(SIGCHLD, &sa, NULL);
+}
+
 /* Recent handshakes, so a retransmitted HELLO gets the same HELLO_ACK instead
  * of a second child for the same .part. Fixed size and no
  * malloc: when every slot is taken, the oldest one is reused. */
@@ -97,12 +133,17 @@ static void handshake_supersede(const struct sockaddr_in *from,
             e->file_size != h->file_size || strcmp(e->name, h->name) != 0)
             continue;
 
-        /* SIGCHLD is ignored, so an exited child is reaped at once and
-         * waitpid fails with ECHILD. 0 means it is still running. */
-        if (waitpid(e->pid, NULL, WNOHANG) == 0) {
+        /* 0: still running, stop it. The pid itself: it had just exited
+         * and this call reaped it before the SIGCHLD handler could, so it is
+         * counted here. -1 (ECHILD): reaped already, and the pid may now
+         * belong to another process, so it must not be signalled. */
+        pid_t w = waitpid(e->pid, NULL, WNOHANG);
+        if (w == 0) {
             LOG_INFO("%s restarted the upload of %s: stopping session %08x (pid %d)",
                      who, h->name, e->ack.session_id, (int)e->pid);
             kill(e->pid, SIGTERM);
+        } else if (w == e->pid) {
+            g_reaped_by_loop++;
         }
         e->used = 0;
     }
@@ -233,10 +274,11 @@ static void handle_hello(const receiver_config *cfg, int ctl_fd,
     }
 
     /* parent */
+    g_forked++;
     handshake_record(from, h, &ack, pid);
     close(data_fd); /* closes the data socket, therefore he does not dispute with his child */
-    LOG_INFO("session %08x forked as pid %d on port %u",
-            ack.session_id, (int)pid, data_port);
+    LOG_INFO("session %08x forked as pid %d on port %u (%lu active)",
+            ack.session_id, (int)pid, data_port, active_sessions());
 }
 
 int control_loop(const receiver_config *cfg, int ctl_fd,
