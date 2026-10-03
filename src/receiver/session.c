@@ -390,7 +390,7 @@ static void linger(session_state *s)
 
 int session_run(int data_fd, const struct sockaddr_in *peer,
                 uint32_t session_id, const uft_hello *hello,
-                const char *directory)
+                const char *directory, uint64_t resume_from)
 {
     /* Designated initializers zero every field not named here. */
     session_state s = {
@@ -401,12 +401,13 @@ int session_run(int data_fd, const struct sockaddr_in *peer,
         .dir = directory,
         .part_fd = -1,
         .block_size = UFT_BLOCK_SIZE,
-        .expected = 0, /* TODO(#11): seed from the resume point */
+        .expected = resume_from,
     };
     s.total_blocks = (hello->file_size + s.block_size - 1) / s.block_size;
 
-    LOG_INFO("session %08x: receiving %s, %" PRIu64 " bytes in %" PRIu64 " blocks",
-             s.sid, hello->name, hello->file_size, s.total_blocks);
+    LOG_INFO("session %08x: receiving %s, %" PRIu64 " bytes in %" PRIu64
+            " blocks, starting at block %" PRIu64,
+            s.sid, hello->name, hello->file_size, s.total_blocks, s.expected);
 
     int rc = open_part(&s);
     if (rc == KEEP_GOING) rc = transfer(&s);

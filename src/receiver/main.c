@@ -231,7 +231,8 @@ int main(int argc, char **argv)
             sigaction(SIGTERM, &default_sa, NULL);
 
             srand((unsigned int)time(NULL) ^ (unsigned int)getpid());
-            int rc = session_run(data_fd, &from, ack.session_id, &hello, dir);
+            int rc = session_run(data_fd, &from, ack.session_id, &hello, dir,
+                                ack.resume_from);
             close(data_fd);
             _exit(rc < 0 ? 1 : 0); /* exit without flushing parent's buffers */
         }
