@@ -21,6 +21,12 @@ static uint32_t new_session_id(void)
     return id;
 }
 
+/* Each child holds a socket, an open .part and its own memory. Without a cap,
+ * a burst of HELLOs forks until the machine runs out of something. Past it,
+ * the sender is told to come back later. */
+#define MAX_SESSIONS 32
+
+
 /* Sessions alive right now = forked - reaped. Each counter has a single
  * writer, so none of them needs a lock: g_reaped belongs to the SIGCHLD
  * handler, the other two to the control loop. */
@@ -178,6 +184,13 @@ static void handle_hello(const receiver_config *cfg, int ctl_fd,
         if (n > 0) net_send(ctl_fd, from, again, (size_t)n);
         LOG_INFO("repeated HELLO from %s, same HELLO_ACK: session=%08x",
                  who, seen->ack.session_id);
+        return;
+    }
+    if (active_sessions() >= MAX_SESSIONS) {
+        LOG_WARN("refusing HELLO from %s: %lu sessions already running",
+                 who, active_sessions());
+        send_error(ctl_fd, from, UFT_ERR_SESSION_BUSY,
+                   "receiver is at its session limit, try again later");
         return;
     }
     handshake_supersede(from, h, who);
