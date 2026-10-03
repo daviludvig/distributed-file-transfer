@@ -54,7 +54,7 @@ meta = open(f"{D}/.meta.bin.{crc:08x}.meta").read()
 kv = dict(l.split("=", 1) for l in meta.splitlines())
 check(list(kv) == ["version","name","size","crc32","block_size","blocks_committed","updated_at"]
       and kv["name"] == "meta.bin" and kv["size"] == "3072" and kv["crc32"] == f"{crc:08x}"
-      and kv["blocks_committed"] == "0", "keys in PROTOCOL.md 7.1 order, committed=0 at open")
+      and kv["blocks_committed"] == "0", "keys in the documented order, committed=0 at open")
 check(os.path.getsize(f"{D}/.meta.bin.{crc:08x}.part") == 1024, ".part holds exactly block 0")
 print("== premature FIN is ignored, transfer continues")
 c.send(FIN, 3); check(c.recv() is None, "FIN at block 1/3 gets no reply")

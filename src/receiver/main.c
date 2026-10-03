@@ -42,16 +42,9 @@ int main(int argc, char **argv)
 
     LOG_INFO("listening on 0.0.0.0:%u, storing in %s", cfg.port, cfg.directory);
 
-    /* SIGCHLD's default action already ignores the signal, but still leaves a
-    * zombie in the process table. Setting SIG_IGN explicitly tells the kernel
-    * to reap children automatically, so no zombie is ever created.
-    * Issue #13 replaces this with a real handler once we need to count
-    * active sessions.
-    */
-    struct sigaction sa;
-    memset(&sa, 0, sizeof sa);
-    sa.sa_handler = SIG_IGN;
-    sigaction(SIGCHLD, &sa, NULL);
+    /* Finished children are reaped and counted in control.c, next to the
+     * counter they update. */
+    control_install_sigchld();
 
     struct sigaction stop_sa;
     memset(&stop_sa, 0, sizeof stop_sa);
@@ -61,7 +54,6 @@ int main(int argc, char **argv)
 
     control_loop(&cfg, fd, &g_stop);
 
-    LOG_INFO("shutting down, in-flight sessions will continue until they finish or are killed");
     close(fd);
     return 0;
 }

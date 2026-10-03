@@ -21,6 +21,52 @@ static uint32_t new_session_id(void)
     return id;
 }
 
+/* Each child holds a socket, an open .part and its own memory. Without a cap,
+ * a burst of HELLOs forks until the machine runs out of something. Past it,
+ * the sender is told to come back later. */
+#define MAX_SESSIONS 32
+
+
+/* Sessions alive right now = forked - reaped. Each counter has a single
+ * writer, so none of them needs a lock: g_reaped belongs to the SIGCHLD
+ * handler, the other two to the control loop. */
+static volatile sig_atomic_t g_reaped = 0;
+static unsigned long g_forked = 0;
+static unsigned long g_reaped_by_loop = 0;
+
+static unsigned long active_sessions(void)
+{
+    return g_forked - g_reaped_by_loop - (unsigned long)g_reaped;
+}
+
+/* Reaps every child that has exited. Signals are not queued: three children
+ * exiting together may raise a single SIGCHLD, so loop until none is left.
+ * waitpid may change errno, and the code this handler interrupted may be about
+ * to read it, so errno is put back. */
+static void on_sigchld(int sig)
+{
+    (void)sig;
+    int saved = errno;
+    while (waitpid(-1, NULL, WNOHANG) > 0)
+        g_reaped++;
+    errno = saved;
+}
+
+void control_install_sigchld(void)
+{
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = on_sigchld;
+    /* No SA_RESTART, on purpose. A SIGTERM that lands while this handler
+     * runs would otherwise be lost: the kernel restarts the interrupted
+     * recvfrom, which blocks again, and the loop never sees its stop flag.
+     * Without it, recvfrom returns EINTR and the loop checks the flag.
+     * SA_NOCLDSTOP: a stopped child is not a finished one. */
+    sa.sa_flags = SA_NOCLDSTOP;
+
+    sigaction(SIGCHLD, &sa, NULL);
+}
+
 /* Recent handshakes, so a retransmitted HELLO gets the same HELLO_ACK instead
  * of a second child for the same .part. Fixed size and no
  * malloc: when every slot is taken, the oldest one is reused. */
@@ -97,12 +143,17 @@ static void handshake_supersede(const struct sockaddr_in *from,
             e->file_size != h->file_size || strcmp(e->name, h->name) != 0)
             continue;
 
-        /* SIGCHLD is ignored, so an exited child is reaped at once and
-         * waitpid fails with ECHILD. 0 means it is still running. */
-        if (waitpid(e->pid, NULL, WNOHANG) == 0) {
+        /* 0: still running, stop it. The pid itself: it had just exited
+         * and this call reaped it before the SIGCHLD handler could, so it is
+         * counted here. -1 (ECHILD): reaped already, and the pid may now
+         * belong to another process, so it must not be signalled. */
+        pid_t w = waitpid(e->pid, NULL, WNOHANG);
+        if (w == 0) {
             LOG_INFO("%s restarted the upload of %s: stopping session %08x (pid %d)",
                      who, h->name, e->ack.session_id, (int)e->pid);
             kill(e->pid, SIGTERM);
+        } else if (w == e->pid) {
+            g_reaped_by_loop++;
         }
         e->used = 0;
     }
@@ -133,6 +184,13 @@ static void handle_hello(const receiver_config *cfg, int ctl_fd,
         if (n > 0) net_send(ctl_fd, from, again, (size_t)n);
         LOG_INFO("repeated HELLO from %s, same HELLO_ACK: session=%08x",
                  who, seen->ack.session_id);
+        return;
+    }
+    if (active_sessions() >= MAX_SESSIONS) {
+        LOG_WARN("refusing HELLO from %s: %lu sessions already running",
+                 who, active_sessions());
+        send_error(ctl_fd, from, UFT_ERR_SESSION_BUSY,
+                   "receiver is at its session limit, try again later");
         return;
     }
     handshake_supersede(from, h, who);
@@ -233,10 +291,11 @@ static void handle_hello(const receiver_config *cfg, int ctl_fd,
     }
 
     /* parent */
+    g_forked++;
     handshake_record(from, h, &ack, pid);
     close(data_fd); /* closes the data socket, therefore he does not dispute with his child */
-    LOG_INFO("session %08x forked as pid %d on port %u",
-            ack.session_id, (int)pid, data_port);
+    LOG_INFO("session %08x forked as pid %d on port %u (%lu active)",
+            ack.session_id, (int)pid, data_port, active_sessions());
 }
 
 int control_loop(const receiver_config *cfg, int ctl_fd,
@@ -279,5 +338,9 @@ int control_loop(const receiver_config *cfg, int ctl_fd,
 
         handle_hello(cfg, ctl_fd, &from, who, &hello);
     }
+    /* The children are not stopped: each owns its transfer and finishes it
+     * (#5). Say how many are left, so the operator knows what is running. */
+    LOG_INFO("shutting down, %lu sessions still running until they finish or are killed",
+             active_sessions());
     return 0;
 }
