@@ -51,9 +51,13 @@ void control_install_sigchld(void)
     struct sigaction sa;
     memset(&sa, 0, sizeof sa);
     sa.sa_handler = on_sigchld;
-    /* SA_RESTART: a child exiting must not make the parent's sendto or fork
-     * fail with EINTR. SA_NOCLDSTOP: a stopped child is not a finished one. */
-    sa.sa_flags = SA_RESTART | SA_NOCLDSTOP;
+    /* No SA_RESTART, on purpose. A SIGTERM that lands while this handler
+     * runs would otherwise be lost: the kernel restarts the interrupted
+     * recvfrom, which blocks again, and the loop never sees its stop flag.
+     * Without it, recvfrom returns EINTR and the loop checks the flag.
+     * SA_NOCLDSTOP: a stopped child is not a finished one. */
+    sa.sa_flags = SA_NOCLDSTOP;
+
     sigaction(SIGCHLD, &sa, NULL);
 }
 
