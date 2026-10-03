@@ -13,6 +13,7 @@
 #include "common/log.h"
 #include "common/net.h"
 #include "common/protocol.h"
+#include "receiver/config.h"
 #include "receiver/meta.h"
 #include "receiver/session.h"
 
@@ -32,12 +33,6 @@ static void on_stop(int sig)
 {
     (void)sig;
     g_stop = 1;
-}
-
-static void usage(const char *argv0)
-{
-    fprintf(stderr, "usage: %s [-p PORT] [-d DIRECTORY]\n", argv0);
-    fprintf(stderr, "  defaults: PORT=%d, DIRECTORY=$HOME\n", UFT_DEFAULT_PORT);
 }
 
 static uint32_t new_session_id(void)
@@ -61,34 +56,15 @@ int main(int argc, char **argv)
     uft_log_init("receiver");
     net_init_failure_injection();
 
-    uint16_t    port = UFT_DEFAULT_PORT;
-    const char *dir  = getenv("HOME");
-    if (dir == NULL) dir = ".";
-
-    int opt;
-    while ((opt = getopt(argc, argv, "p:d:h")) != -1) {
-        switch (opt) {
-            case 'p': port = (uint16_t)atoi(optarg); break;
-            case 'd': dir  = optarg;                 break;
-            default:  usage(argv[0]); return 2;
-        }
-    }
-
-    /* Fail now, not after a 1 GB upload. errno separates "missing" from
-     * "no permission": the two need different fixes from the operator. */
-    if (access(dir, W_OK | X_OK) != 0) {
-        if (errno == ENOENT)
-            LOG_ERROR("directory %s does not exist", dir);
-        else
-            LOG_ERROR("directory %s is not usable: %s", dir, strerror(errno));
-        return 1;
-    }
+    receiver_config cfg;
+    int code = config_parse(argc, argv, &cfg);
+    if (code != 0) return code;
 
     int fd = net_udp_socket();
     if (fd < 0) return 1;
-    if (net_bind(fd, port) != 0) return 1;
+    if (net_bind(fd, cfg.port) != 0) return 1;
 
-    LOG_INFO("listening on 0.0.0.0:%u, storing in %s", port, dir);
+    LOG_INFO("listening on 0.0.0.0:%u, storing in %s", cfg.port, cfg.directory);
 
     /* SIGCHLD's default action already ignores the signal, but still leaves a
     * zombie in the process table. Setting SIG_IGN explicitly tells the kernel
@@ -177,7 +153,7 @@ int main(int argc, char **argv)
             .session_id  = new_session_id(),
             .data_port   = data_port,
             .block_size  = UFT_BLOCK_SIZE,
-            .resume_from = resume_point_for(dir, &hello)
+            .resume_from = resume_point_for(cfg.directory, &hello)
         };
 
         uint8_t out[UFT_MAX_DATAGRAM];
@@ -231,7 +207,7 @@ int main(int argc, char **argv)
             sigaction(SIGTERM, &default_sa, NULL);
 
             srand((unsigned int)time(NULL) ^ (unsigned int)getpid());
-            int rc = session_run(data_fd, &from, ack.session_id, &hello, dir,
+            int rc = session_run(data_fd, &from, ack.session_id, &hello, cfg.directory,
                                 ack.resume_from);
             close(data_fd);
             _exit(rc < 0 ? 1 : 0); /* exit without flushing parent's buffers */
