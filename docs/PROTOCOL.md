@@ -26,6 +26,7 @@ byte, because struct padding and host endianness are not portable.
 | `MAX_RETRIES`     | `10`     | Consecutive timeouts before the sender gives up.                 |
 | `SESSION_IDLE_S`  | `60`     | Receiver child exits after this long with no packet.             |
 | `META_CHECKPOINT` | `256`    | Blocks between `.meta` durability checkpoints (§7).              |
+| `MAX_SESSIONS`    | `32`     | Receiver children alive at once, lingering ones included. A HELLO past it gets `SESSION_BUSY`. |
 
 A 1 GB file is `1073741824 / 1024 = 1048576` blocks, which is why `seq` is 64
 bits and not 32.
@@ -152,7 +153,7 @@ offset  size  field
 
 | Code | Name               | Meaning                                                          |
 | ---: | ------------------ | ---------------------------------------------------------------- |
-|    1 | `SESSION_BUSY`     | Another session already holds the lock on this file's `.part`.   |
+|    1 | `SESSION_BUSY`     | Another session holds the lock on this file's `.part` (§7.2), or the receiver is at `MAX_SESSIONS`. Either way: retry later. |
 |    2 | `IDENTITY_CONFLICT`| Same name in progress but a different `file_crc32`/`file_size`.  |
 |    3 | `IO_ERROR`         | `pwrite`/`open`/`rename` failed on the receiver.                 |
 |    4 | `CRC_MISMATCH`     | Whole-file CRC did not match at FIN time.                        |
