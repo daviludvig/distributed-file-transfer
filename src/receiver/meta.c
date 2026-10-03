@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 int meta_part_path(char *out, size_t cap, const char *dir,
@@ -161,9 +162,46 @@ int meta_store(const char *path, const uft_meta *m)
     return 0;
 }
 
+/*
+ * Where a returning sender may restart: the first block that
+ * both the .meta and the .part vouch for. Anything doubtful answers 0, which
+ * costs time but never correctness -- the child rewrites blocks in place.
+ */
 uint64_t resume_point_for(const char *dir, const uft_hello *h)
 {
-    (void)dir; (void)h;
-    /* TODO(#11): meta_load, cross-check size/crc, clamp to the .part size. */
-    return 0;
+    char part[PATH_MAX], meta[PATH_MAX];
+    if (meta_part_path(part, sizeof part, dir, h->name, h->file_crc32) != 0 ||
+        meta_meta_path(meta, sizeof meta, dir, h->name, h->file_crc32) != 0)
+        return 0;
+
+    uft_meta m;
+    int rc = meta_load(meta, &m);
+    if (rc != 0) {
+        if (rc != -ENOENT)
+            LOG_WARN("ignoring %s: %s", meta,
+                     rc == -EINVAL ? "malformed" : strerror(-rc));
+        return 0;
+    }
+
+    /* The path already encodes name and crc32, so a disagreement here means
+     * the sidecar was edited by hand or comes from another receiver build. */
+    uint64_t total = (h->file_size + UFT_BLOCK_SIZE - 1) / UFT_BLOCK_SIZE;
+    if (strcmp(m.name, h->name) != 0 || 
+        m.size != h->file_size ||
+        m.crc32 != h->file_crc32 || 
+        m.block_size != UFT_BLOCK_SIZE ||
+        m.blocks_committed > total) {
+        LOG_WARN("ignoring %s: it does not match this HELLO", meta);
+        return 0;
+    }
+
+    /* Disk truth beats metadata. The .meta only promises; the .part holds the
+     * bytes. Never resume past a block the .part is too short to contain. */
+    struct stat st;
+    if (stat(part, &st) != 0) return 0;
+    uint64_t on_disk = (uint64_t)st.st_size >= h->file_size
+                     ? total
+                     : (uint64_t)st.st_size / UFT_BLOCK_SIZE;
+
+    return m.blocks_committed < on_disk ? m.blocks_committed : on_disk;
 }
