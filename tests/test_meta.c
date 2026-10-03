@@ -9,6 +9,7 @@
 #include "receiver/meta.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,6 +30,20 @@ static void write_text(const char *path, const char *text)
     fputs(text, f);
     fclose(f);
 }
+
+static void store(const char *path, const uft_meta *m)
+{
+    if (meta_store(path, m) != 0) { perror(path); exit(2); }
+}
+
+/* Creates path if needed and sets its length; the bytes are zeros. */
+static void sized(const char *path, off_t len)
+{
+    int fd = open(path, O_WRONLY | O_CREAT, 0600);
+    if (fd < 0 || ftruncate(fd, len) != 0) { perror(path); exit(2); }
+    close(fd);
+}
+
 
 int main(void)
 {
@@ -81,6 +96,59 @@ int main(void)
 
     unlink(path);
     check(meta_load(path, &out) == -ENOENT, "absent file -> -ENOENT");
+
+    /* resume_point_for: the .meta and the .part must both vouch for a block.
+     * 614401 bytes = 600 full blocks plus a 1-byte last block, 601 in all. */
+    uft_hello h = { .file_size = 614401, .file_crc32 = 0x3aa4ee23,
+                    .block_size = 1024, .name = "r.bin" };
+    char part[256], meta[256];
+    meta_part_path(part, sizeof part, dir, h.name, h.file_crc32);
+    meta_meta_path(meta, sizeof meta, dir, h.name, h.file_crc32);
+
+    check(resume_point_for(dir, &h) == 0, "no .meta -> 0");
+
+    uft_meta m = {
+        .version = 1, .name = "r.bin", .size = 614401, .crc32 = 0x3aa4ee23,
+        .block_size = 1024, .blocks_committed = 512, .updated_at = 1
+    };
+    store(meta, &m);
+    check(resume_point_for(dir, &h) == 0, ".meta without .part -> 0");
+
+    sized(part, 600 * 1024);
+    check(resume_point_for(dir, &h) == 512, ".part ahead of .meta -> blocks_committed");
+
+    sized(part, 300 * 1024 + 7);
+    check(resume_point_for(dir, &h) == 300, ".part behind .meta -> whole blocks in the .part");
+
+    m.blocks_committed = 601;
+    store(meta, &m);
+    sized(part, 614401);
+    check(resume_point_for(dir, &h) == 601, "complete .part, short last block -> 601");
+
+    m.blocks_committed = 602;
+    store(meta, &m);
+    check(resume_point_for(dir, &h) == 0, "blocks_committed past the end -> 0");
+
+    m.blocks_committed = 512;
+    m.size = 614400;
+    store(meta, &m);
+    check(resume_point_for(dir, &h) == 0, "size disagrees with HELLO -> 0");
+
+    m.size = 614401;
+    m.crc32 = 0xdeadbeef;
+    store(meta, &m);
+    check(resume_point_for(dir, &h) == 0, "crc32 disagrees with HELLO -> 0");
+
+    m.crc32 = 0x3aa4ee23;
+    m.block_size = 512;
+    store(meta, &m);
+    check(resume_point_for(dir, &h) == 0, "block_size disagrees -> 0");
+
+    write_text(meta, "garbage\n");
+    check(resume_point_for(dir, &h) == 0, "malformed .meta -> 0");
+
+    unlink(meta);
+    unlink(part);
 
     rmdir(dir);
     printf("\n passed: %s\n", failures == 0 ? "all" : "NO");

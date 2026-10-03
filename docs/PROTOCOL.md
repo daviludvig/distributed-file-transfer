@@ -263,7 +263,9 @@ lost packet does not permanently slow the transfer.
 
 ### 5.2 Receiver child
 
-State is a single counter, `expected` (the next block index it needs).
+State is a single counter, `expected` (the next block index it needs). It
+starts at the `resume_from` the parent announced in HELLO_ACK (§6); the child
+is handed that number and never recomputes it, so both sides agree.
 
 | Incoming `DATA seq` | Action                                                      |
 | ------------------- | ----------------------------------------------------------- |
@@ -305,12 +307,22 @@ Resume flow after the sender is killed mid-transfer:
 
 1. Sender restarts, recomputes `file_crc32`, sends HELLO.
 2. Receiver looks for `<dir>/.<name>.<crc32hex>.part` and its `.meta`.
-3. If found and the meta's `size`/`crc32` match, it replies
-   `resume_from = blocks_committed`. Otherwise `resume_from = 0`.
+3. If both are found and the meta's `name`/`size`/`crc32`/`block_size` match
+   the HELLO, it replies `resume_from = min(blocks_committed, whole blocks in
+   the .part)`, counting a `.part` that reached `file_size` as complete.
+   Otherwise (either file missing, a malformed `.meta`, any mismatch)
+   `resume_from = 0`.
 4. If a `.part` for the same name exists but with a *different* crc32, that is a
    different file being uploaded under the same name: the receiver starts a
    separate `.part` (the crc32 is in the filename, so they cannot collide) and
    resolves the final-name clash at rename time (§7).
+
+Why the minimum: the `.meta` only promises what the `.part` holds, and they
+are two files. If the `.part` is shorter than the watermark (truncated by
+hand, or its tail lost in a crash), trusting the `.meta` would skip blocks
+that are not there. The gap would hold zeros that only the FIN-time CRC
+catches, after the whole file was sent. Answering 0 when in doubt costs time,
+never correctness.
 
 Note the receiver may answer with a `resume_from` slightly behind what it
 actually has on disk, because of checkpointing (§7). Re-sending a few blocks is
