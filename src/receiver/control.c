@@ -11,6 +11,7 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include <sys/wait.h>
 
 static uint32_t new_session_id(void)
 {
@@ -31,7 +32,9 @@ typedef struct {
     uint16_t       port;        /* both kept in network byte order */
     uint32_t       file_crc32;
     uint64_t       file_size;
+    char           name[UFT_MAX_NAME_LEN + 1];
     uft_hello_ack  ack;         /* replayed verbatim on a hit */
+    pid_t          pid;         /* the child's process ID */
     uint64_t       at_s;        /* CLOCK_MONOTONIC seconds */
 } handshake_entry;
 
@@ -62,19 +65,47 @@ static const handshake_entry *handshake_find(const struct sockaddr_in *from,
 
 /* Remembers a handshake in a free slot, or over the oldest one. */
 static void handshake_record(const struct sockaddr_in *from, const uft_hello *h,
-                             const uft_hello_ack *ack)
+                             const uft_hello_ack *ack, pid_t pid)
 {
     handshake_entry *slot = &g_handshakes[0];
     for (int i = 0; i < HANDSHAKE_SLOTS; i++) {
         handshake_entry *e = &g_handshakes[i];
+        /* A new child got this pid, so the old holder is long gone. */
+        if (e->used && e->pid == pid) e->used = 0;
         if (!e->used) { slot = e; break; }
         if (e->at_s < slot->at_s) slot = e;
     }
     *slot = (handshake_entry){
         .used = 1, .ip = from->sin_addr, .port = from->sin_port,
         .file_crc32 = h->file_crc32, .file_size = h->file_size,
-        .ack = *ack, .at_s = now_s(),
+        .ack = *ack, .pid = pid, .at_s = now_s(),
     };
+    memcpy(slot->name, h->name, sizeof slot->name);
+}
+
+/* The same file from the same host, but from another socket: the sender was
+ * restarted, and the child of its previous run sits idle on the same .part
+ * for up to SESSION_IDLE_S. Stop that child now, so the new sender can resume
+ * at once instead of waiting it out. */
+static void handshake_supersede(const struct sockaddr_in *from,
+                                const uft_hello *h, const char *who)
+{
+    for (int i = 0; i < HANDSHAKE_SLOTS; i++) {
+        handshake_entry *e = &g_handshakes[i];
+        if (!e->used || e->ip.s_addr != from->sin_addr.s_addr ||
+            e->port == from->sin_port || e->file_crc32 != h->file_crc32 ||
+            e->file_size != h->file_size || strcmp(e->name, h->name) != 0)
+            continue;
+
+        /* SIGCHLD is ignored, so an exited child is reaped at once and
+         * waitpid fails with ECHILD. 0 means it is still running. */
+        if (waitpid(e->pid, NULL, WNOHANG) == 0) {
+            LOG_INFO("%s restarted the upload of %s: stopping session %08x (pid %d)",
+                     who, h->name, e->ack.session_id, (int)e->pid);
+            kill(e->pid, SIGTERM);
+        }
+        e->used = 0;
+    }
 }
 
 static void send_error(int fd, const struct sockaddr_in *to, uint16_t code,
@@ -104,6 +135,7 @@ static void handle_hello(const receiver_config *cfg, int ctl_fd,
                  who, seen->ack.session_id);
         return;
     }
+    handshake_supersede(from, h, who);
 
     /*
      * Create a new UDP socket for the data transfer.
@@ -201,7 +233,7 @@ static void handle_hello(const receiver_config *cfg, int ctl_fd,
     }
 
     /* parent */
-    handshake_record(from, h, &ack);
+    handshake_record(from, h, &ack, pid);
     close(data_fd); /* closes the data socket, therefore he does not dispute with his child */
     LOG_INFO("session %08x forked as pid %d on port %u",
             ack.session_id, (int)pid, data_port);

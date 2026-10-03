@@ -98,6 +98,16 @@ check(r and r[1] == FIN_ACK and sha(open(f"{D}/dup.bin", "rb").read()) == sha(da
 o, r, n = upload("dup.bin", data)
 check(r and r[1] == FIN_ACK and o.sid != c.sid, "same file from another socket -> its own session")
 
+print("== same file from a new socket on the same host: the old session is stopped")
+a = Client(PORT); data = os.urandom(5000)
+a.hello("sup.bin", data); a.send(DATA, 0, data[:1024]); ra = a.recv()
+check(ra and ra[1] == ACK and ra[3] == 0, "first sender: block 0 acknowledged")
+b, r, n = upload("sup.bin", data)
+check(r and r[1] == FIN_ACK and b.sid != a.sid and sha(open(f"{D}/sup.bin", "rb").read()) == sha(data),
+      "restarted sender completes on its own session")
+a.send(DATA, 1, data[1024:2048])
+check(a.recv() is None, "the first session no longer answers")
+
 print("== name validation in the parent (ERR with session_id 0)")
 c = Client(PORT); r = c.hello(None, b"abc", raw_name=b"a\nblocks_committed=999")
 check(r and r[1] == ERR and err(r)[0] == 6 and r[2] == 0, "newline in name -> ERR 6, sid 0")

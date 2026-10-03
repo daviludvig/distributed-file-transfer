@@ -130,6 +130,11 @@ written=$(grep "session $(session_of "$W/final.log"): .* blocks written" "$W/rec
 [ "$written" = $((TOTAL - from)) ] && ok "last session wrote $written blocks, only what was missing" \
                                    || bad "last session wrote ${written:-?} blocks, expected $((TOTAL - from))"
 
+# Each of the three restarts stops the idle child of the killed sender (#12).
+stopped=$(grep -c "restarted the upload of x.bin" "$W/receiver.log")
+[ "$stopped" = 3 ] && ok "each restart stopped the previous child (3)" \
+                   || bad "previous children stopped: $stopped, expected 3"
+
 [ $SHRUNK -eq 0 ] && ok "the .part never shrank" || bad "the .part shrank during a restart"
 left=$(ls -A "$W/in" | grep -v '^x.bin$')
 [ -z "$left" ] && ok "no .part or .meta left behind" || bad "left behind: $left"
