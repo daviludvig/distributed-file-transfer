@@ -20,6 +20,63 @@ static uint32_t new_session_id(void)
     return id;
 }
 
+/* Recent handshakes, so a retransmitted HELLO gets the same HELLO_ACK instead
+ * of a second child for the same .part. Fixed size and no
+ * malloc: when every slot is taken, the oldest one is reused. */
+#define HANDSHAKE_SLOTS 16
+
+typedef struct {
+    int            used;
+    struct in_addr ip;          /* the sender's socket: address and port, */
+    uint16_t       port;        /* both kept in network byte order */
+    uint32_t       file_crc32;
+    uint64_t       file_size;
+    uft_hello_ack  ack;         /* replayed verbatim on a hit */
+    uint64_t       at_s;        /* CLOCK_MONOTONIC seconds */
+} handshake_entry;
+
+static handshake_entry g_handshakes[HANDSHAKE_SLOTS];
+
+static uint64_t now_s(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec;
+}
+
+/* The entry for this exact HELLO -- same sender socket, same file -- if it is
+ * younger than SESSION_IDLE_S. Older ones belong to sessions that are over. */
+static const handshake_entry *handshake_find(const struct sockaddr_in *from,
+                                             const uft_hello *h)
+{
+    uint64_t now = now_s();
+    for (int i = 0; i < HANDSHAKE_SLOTS; i++) {
+        const handshake_entry *e = &g_handshakes[i];
+        if (e->used && now - e->at_s < UFT_SESSION_IDLE_S &&
+            e->ip.s_addr == from->sin_addr.s_addr && e->port == from->sin_port &&
+            e->file_crc32 == h->file_crc32 && e->file_size == h->file_size)
+            return e;
+    }
+    return NULL;
+}
+
+/* Remembers a handshake in a free slot, or over the oldest one. */
+static void handshake_record(const struct sockaddr_in *from, const uft_hello *h,
+                             const uft_hello_ack *ack)
+{
+    handshake_entry *slot = &g_handshakes[0];
+    for (int i = 0; i < HANDSHAKE_SLOTS; i++) {
+        handshake_entry *e = &g_handshakes[i];
+        if (!e->used) { slot = e; break; }
+        if (e->at_s < slot->at_s) slot = e;
+    }
+    *slot = (handshake_entry){
+        .used = 1, .ip = from->sin_addr, .port = from->sin_port,
+        .file_crc32 = h->file_crc32, .file_size = h->file_size,
+        .ack = *ack, .at_s = now_s(),
+    };
+}
+
 static void send_error(int fd, const struct sockaddr_in *to, uint16_t code,
                        const char *msg)
 {
@@ -35,6 +92,19 @@ static void handle_hello(const receiver_config *cfg, int ctl_fd,
                          const struct sockaddr_in *from, const char *who,
                          const uft_hello *h)
 {
+
+    /* The HELLO_ACK was lost and the sender asked again. Answer with the same
+     * one: a second child would fight the first over the same .part. */
+    const handshake_entry *seen = handshake_find(from, h);
+    if (seen != NULL) {
+        uint8_t again[UFT_MAX_DATAGRAM];
+        ssize_t n = uft_pack_hello_ack(again, sizeof again, &seen->ack);
+        if (n > 0) net_send(ctl_fd, from, again, (size_t)n);
+        LOG_INFO("repeated HELLO from %s, same HELLO_ACK: session=%08x",
+                 who, seen->ack.session_id);
+        return;
+    }
+
     /*
      * Create a new UDP socket for the data transfer.
      */
@@ -131,6 +201,7 @@ static void handle_hello(const receiver_config *cfg, int ctl_fd,
     }
 
     /* parent */
+    handshake_record(from, h, &ack);
     close(data_fd); /* closes the data socket, therefore he does not dispute with his child */
     LOG_INFO("session %08x forked as pid %d on port %u",
             ack.session_id, (int)pid, data_port);

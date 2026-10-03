@@ -87,6 +87,17 @@ c = Client(PORT); data = os.urandom(2048); c.hello("short.bin", data)
 c.send(DATA, 0, data[:512]); r = c.recv()
 check(r and r[1] == ERR and err(r)[0] == 6 and r[2] == c.sid, f"short non-final block -> ERR 6: {r and err(r)}")
 
+print("== repeated HELLO from the same socket: same HELLO_ACK, one child")
+c = Client(PORT); data = os.urandom(3000)
+r1 = c.hello("dup.bin", data); r2 = c.hello("dup.bin", data)
+check(r1 and r2 and r1[1] == r2[1] == HELLO_ACK and r1[4] == r2[4],
+      "second HELLO gets an identical HELLO_ACK (same session, same port)")
+c, r, n = upload("dup.bin", data, c)
+check(r and r[1] == FIN_ACK and sha(open(f"{D}/dup.bin", "rb").read()) == sha(data),
+      "the transfer completes on that one session")
+o, r, n = upload("dup.bin", data)
+check(r and r[1] == FIN_ACK and o.sid != c.sid, "same file from another socket -> its own session")
+
 print("== name validation in the parent (ERR with session_id 0)")
 c = Client(PORT); r = c.hello(None, b"abc", raw_name=b"a\nblocks_committed=999")
 check(r and r[1] == ERR and err(r)[0] == 6 and r[2] == 0, "newline in name -> ERR 6, sid 0")
