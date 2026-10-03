@@ -11,9 +11,15 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+
+/* A superseded child dies within milliseconds of its SIGTERM; 10 x 50 ms is
+ * plenty, and short enough that a real conflict is answered at once. */
+#define LOCK_TRIES   10
+#define LOCK_WAIT_MS 50
 
 /* What the handlers tell the loop */
 enum {
@@ -110,7 +116,17 @@ static int open_part(session_state *s)
             "cannot open the .part file: %s", strerror(e));
     }
 
-    /* TODO(#12): flock(s->part_fd, LOCK_EX | LOCK_NB) here, before any write. */
+    /* One session per .part, taken before any write. The
+     * kernel drops the lock when this process exits, however it exits, so no
+     * path can leak it. A child superseded a moment ago (control.c) may still
+     * be dying: give it a few short tries before calling the file busy. */
+    for (int tries = 1; flock(s->part_fd, LOCK_EX | LOCK_NB) != 0; tries++) {
+        if (errno != EWOULDBLOCK)
+            return fail(s, UFT_ERR_IO, "cannot lock the .part file: %s", strerror(errno));
+        if (tries == LOCK_TRIES)
+            return fail(s, UFT_ERR_SESSION_BUSY, "another session is writing this file");
+        nanosleep(&(struct timespec){ .tv_nsec = LOCK_WAIT_MS * 1000000L }, NULL);
+    }
 
     s->meta.version = 1;
     s->meta.size = h->file_size;

@@ -108,6 +108,21 @@ check(r and r[1] == FIN_ACK and b.sid != a.sid and sha(open(f"{D}/sup.bin", "rb"
 a.send(DATA, 1, data[1024:2048])
 check(a.recv() is None, "the first session no longer answers")
 
+print("== same file from another host while a session holds it: SESSION_BUSY")
+a = Client(PORT); data = os.urandom(5000)
+a.hello("busy.bin", data); a.send(DATA, 0, data[:1024]); a.recv()
+o = Client(PORT); o.s.bind(("127.0.0.2", 0))      # another source address
+r = o.hello("busy.bin", data)
+check(r and r[1] == HELLO_ACK, "the parent still answers the HELLO")
+r = o.recv()                                     # the child's ERR, from the data port
+check(r and r[1] == ERR and err(r)[0] == 1 and r[2] == o.sid,
+      f"its child cannot lock the .part -> ERR 1 SESSION_BUSY: {r and err(r)}")
+for i in range(1, 5):
+    a.send(DATA, i, data[i*1024:(i+1)*1024]); a.recv()
+a.send(FIN, 5); r = a.recv()
+check(r and r[1] == FIN_ACK and sha(open(f"{D}/busy.bin", "rb").read()) == sha(data),
+      "the session holding the lock completes undisturbed")
+
 print("== name validation in the parent (ERR with session_id 0)")
 c = Client(PORT); r = c.hello(None, b"abc", raw_name=b"a\nblocks_committed=999")
 check(r and r[1] == ERR and err(r)[0] == 6 and r[2] == 0, "newline in name -> ERR 6, sid 0")
