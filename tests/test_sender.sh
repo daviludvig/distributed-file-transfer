@@ -1,14 +1,9 @@
 #!/usr/bin/env bash
-# Quick tests for the sender program.  
-# Test harness (not product code): acceptance checks for the sender (#6, #7).
-# usage: tests/check_sender.sh [quick|full]
+# Acceptance checks for the sender (#6, #7), against a real receiver.
+# usage: bash tests/test_sender.sh [quick|full]
 #   quick (default): sizes, corruption, usage/exit codes   (~1 min)
 #   full: also loss (sender and receiver), receiver killed, valgrind (~6 min)
-# chmod +x tests/check_sender.sh
-# make clean && make
-# tests/check_sender.sh            
-# tests/check_sender.sh full       
-# tests/check_sender.sh full 2>&1 | tee /tmp/sender-evidence.txt
+#   bash tests/test_sender.sh full 2>&1 | tee /tmp/sender-evidence.txt
 
 set -u
 
@@ -16,6 +11,7 @@ MODE="${1:-quick}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SENDER="$ROOT/build/sender"
 RECEIVER="$ROOT/build/receiver"
+PORT="${PORT:-$((20000 + RANDOM % 20000))}"
 WORK="$(mktemp -d /tmp/uft-check.XXXXXX)"
 IN="$WORK/in"        # receiver directory
 SRC="$WORK/src"      # source files
@@ -29,16 +25,18 @@ bad()  { echo "FAIL  $1"; FAIL=$((FAIL+1)); }
 
 start_receiver() {   # $1 = optional env assignments, e.g. UFT_DROP_RATE=0.3
     stop_receiver
-    env $1 "$RECEIVER" -d "$IN" > "$WORK/receiver.log" 2>&1 &
+    env $1 "$RECEIVER" -p "$PORT" -d "$IN" > "$WORK/receiver.log" 2>&1 &
     RPID=$!
     sleep 0.5
 }
 stop_receiver() {
-    if [ -n "$RPID" ]; then kill "$RPID" 2>/dev/null; wait "$RPID" 2>/dev/null; fi
-    pkill -P "$RPID" 2>/dev/null   # children of that receiver
+    if [ -n "$RPID" ]; then
+        pkill -P "$RPID" 2>/dev/null   # children first, while they are still ours
+        kill "$RPID" 2>/dev/null; wait "$RPID" 2>/dev/null
+    fi
     RPID=""
 }
-cleanup() { stop_receiver; pkill -x receiver 2>/dev/null; rm -rf "$WORK"; }
+cleanup() { stop_receiver; rm -rf "$WORK"; }
 trap cleanup EXIT
 
 make_file() {        # $1 = name, $2 = size in bytes
@@ -49,7 +47,7 @@ make_file() {        # $1 = name, $2 = size in bytes
 check_transfer() {
     local name="$1"; shift
     rm -f "$IN/$name"
-    env "$@" "$SENDER" 127.0.0.1 "$SRC/$name" > "$WORK/sender.log" 2>&1
+    env "$@" "$SENDER" 127.0.0.1 "$SRC/$name" -p "$PORT" > "$WORK/sender.log" 2>&1
     local rc=$?
     if [ $rc -ne 0 ]; then bad "$name: sender exit $rc (want 0)"; return; fi
     if [ ! -f "$IN/$name" ]; then bad "$name: not found in receiver dir"; return; fi
@@ -66,7 +64,7 @@ expect_exit() {
     else bad "$desc: exit $rc, want $want"; fi
 }
 
-[ -x "$SENDER" ] && [ -x "$RECEIVER" ] || { echo "build first: make"; exit 2; }
+[ -x "$SENDER" ] && [ -x "$RECEIVER" ] || { echo "FAIL  build first: make"; exit 2; }
 
 echo "== exit codes (no receiver needed) =="
 expect_exit 2  "no arguments"            "$SENDER"
@@ -104,10 +102,10 @@ if [ "$MODE" = "full" ]; then
 
     echo "== receiver killed mid-transfer: sender must exit 10 =="
     make_file big.bin 52428800 # 10485760
-    "$SENDER" 127.0.0.1 "$SRC/big.bin" > "$WORK/sender.log" 2>&1 &
+    "$SENDER" 127.0.0.1 "$SRC/big.bin" -p "$PORT" > "$WORK/sender.log" 2>&1 &
     SPID=$!
     sleep 1
-    pkill -9 -x receiver
+    pkill -9 -P "$RPID"; kill -9 "$RPID"   # this test's receiver only
     START=$SECONDS
     wait $SPID; rc=$?
     ELAPSED=$((SECONDS - START))
@@ -121,7 +119,7 @@ if [ "$MODE" = "full" ]; then
         make_file vg.bin 1048576
         start_receiver ""
         valgrind --leak-check=full --error-exitcode=99 "$SENDER" \
-            127.0.0.1 "$SRC/vg.bin" > "$WORK/vg.log" 2>&1
+            127.0.0.1 "$SRC/vg.bin" -p "$PORT" > "$WORK/vg.log" 2>&1
         rc=$?
         if [ $rc -eq 0 ]; then ok "valgrind clean"
         else bad "valgrind exit $rc (see below)"; tail -15 "$WORK/vg.log"; fi

@@ -38,10 +38,13 @@ SENDER     := $(BUILD)/sender
 RECEIVER   := $(BUILD)/receiver
 FILESERVER := $(BUILD)/fileserver
 
-# C unit tests: one binary each, linked against the objects they test.
-UNIT_TESTS := $(BUILD)/test_crc32 $(BUILD)/test_protocol $(BUILD)/test_meta
+# C unit tests: every tests/test_*.c becomes build/test_*, linked against all
+# the objects except the two main()s, so a new test needs no Makefile change.
+UNIT_SRCS  := $(wildcard tests/test_*.c)
+UNIT_TESTS := $(patsubst tests/%.c,$(BUILD)/%,$(UNIT_SRCS))
+LIB_OBJS   := $(filter-out %/main.o,$(SENDER_OBJS) $(RECEIVER_OBJS)) $(COMMON_OBJS)
 
-.PHONY: all web clean test unit
+.PHONY: all web clean test unit unit-bin
 all: $(SENDER) $(RECEIVER)
 
 $(SENDER): $(SENDER_OBJS) $(COMMON_OBJS)
@@ -64,20 +67,18 @@ $(FILESERVER): web/main.go web/go.mod
 clean:
 	rm -rf $(BUILD)
 
-$(BUILD)/test_crc32: tests/test_crc32.c $(COMMON_OBJS)
+$(BUILD)/test_%: tests/test_%.c $(LIB_OBJS)
+	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^
 
-$(BUILD)/test_protocol: tests/test_protocol.c $(COMMON_OBJS)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^
+unit-bin: $(UNIT_TESTS)
 
-$(BUILD)/test_meta: tests/test_meta.c $(OBJDIR)/receiver/meta.o $(COMMON_OBJS)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^
-
-# Runs every unit test; stops at the first one that fails.
+# Runs the C unit tests only; stops at the first one that fails.
 unit: $(UNIT_TESTS)
 	@for t in $(UNIT_TESTS); do echo "== $$t"; $$t || exit 1; done
 
-test: all unit
-	@echo "TODO(#15): wire up tests/run.sh for the end-to-end suites"
+# Every test in tests/, found by name: see tests/run.sh.
+test:
+	@tests/run.sh
 
 -include $(DEPS)

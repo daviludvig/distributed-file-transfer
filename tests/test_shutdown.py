@@ -10,6 +10,7 @@ again and the parent never looked at its stop flag (bb302db lost 11 of 30).
 import os, shutil, subprocess, sys, tempfile, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from uft_drive import *  # noqa: E402,F403
+from harness import binary  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RUNS = int(sys.argv[1]) if len(sys.argv) > 1 else 20
@@ -19,7 +20,7 @@ lost = 0
 for k in range(RUNS):
     d = tempfile.mkdtemp()
     port = BASE + k
-    rx = subprocess.Popen([f"{ROOT}/build/receiver", "-p", str(port), "-d", d],
+    rx = subprocess.Popen([binary("receiver"), "-p", str(port), "-d", d],
                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     time.sleep(0.3)
     for i in range(10):
