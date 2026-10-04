@@ -212,7 +212,8 @@ cliente A      filho A        .a.bin.part      filho C        cliente C (outro h
                                 |    ocupado     |-- SESSION_BUSY ->|
 \end{verbatim}
 \normalsize
-\small A trava é liberada pelo núcleo quando o processo morre, mesmo com \code{kill -9}.
+\small C mostra \code{server refused the transfer: code 1} e sai com código 11; nada de C é gravado (a trava vem antes de qualquer escrita). Para enviar, roda de novo depois; a \#31 fará o sender tentar de novo sozinho.\\
+A trava é liberada pelo núcleo quando o processo morre, mesmo com \code{kill -9}.
 
 \vspace{0.8em}
 \begin{columns}[T]
