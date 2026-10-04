@@ -210,10 +210,10 @@ cliente A      filho A        .a.bin.part      filho C        cliente C (outro h
  |-- DATA ----->| flock: ok --->| trava de A     |<-- HELLO a.bin --|
  |<-- ACK ------|               |<-- flock ------|                  |
                                 |    ocupado     |-- SESSION_BUSY ->|
+                                                                    X sai
 \end{verbatim}
 \normalsize
-\small C recebe a recusa e encerra; nada de C é gravado. Para enviar, roda de novo depois.\\
-A trava é liberada pelo sistema quando o processo morre, mesmo com \code{kill -9}.
+\small A trava é liberada pelo núcleo quando o processo morre, mesmo com \code{kill -9}.
 
 \vspace{0.8em}
 \begin{columns}[T]
