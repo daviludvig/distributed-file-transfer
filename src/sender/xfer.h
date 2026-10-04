@@ -17,7 +17,12 @@ enum sender_exit
     SENDER_EXIT_NET = 9,      /* socket, resolve, send, recv */
     SENDER_EXIT_TIMEOUT = 10, /* retries exhausted */
     SENDER_EXIT_REFUSED = 11, /* receiver answered UFT_ERR */
-    SENDER_EXIT_PROTOCOL = 12 /* malformed reply */
+    SENDER_EXIT_PROTOCOL = 12, /* malformed reply */
+
+    /* Internal, never an exit code: the receiver answered SESSION_BUSY.
+     * main() retries the whole upload and turns it into REFUSED if the
+     * receiver stays busy. */
+    SENDER_BUSY = 100
 };
 
 uint64_t blocks_for(uint64_t file_size, uint16_t block_size);
