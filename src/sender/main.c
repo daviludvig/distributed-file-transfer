@@ -18,7 +18,6 @@
 #include "common/net.h"
 #include "common/protocol.h"
 #include "sender/xfer.h"
-#include "receiver/session.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -179,37 +178,100 @@ static int validate_ack(const uft_hello_ack *ack)
     return SENDER_EXIT_OK;
 }
 
+/*
+ * Builds the uft_hello structure for the file to be sent.
+ * Computes the CRC32 checksum of the file and stores it in the uft_hello structure.
+ * Validates the file size and name, and returns an appropriate SENDER_EXIT_* code on failure.
+ *
+ * @param file_fd The file descriptor of the file to be sent.
+ * @param path The path to the file to be sent.
+ * @param hello A pointer to the uft_hello structure to be filled.
+ * @return SENDER_EXIT_OK on success, otherwise a SENDER_EXIT_* code.
+ */
 static int build_hello(int file_fd, const char *path, uft_hello *hello)
 {
-    memset(hello, 0, sizeof *hello);
+    memset(hello, 0, sizeof *hello); // initialize the uft_hello structure to zero
     hello->block_size = UFT_BLOCK_SIZE;
 
+    // compute the CRC32 checksum of the file and store the file size and checksum in
+    // the uft_hello structure
     if (crc32_file(file_fd, &hello->file_size, &hello->file_crc32) != 0)
     {
         LOG_ERROR("reading %s: %s", path, strerror(errno));
         return SENDER_EXIT_FILE_IO;
     }
+
+    // validate the file size
     if (hello->file_size > MAX_FILE_SIZE)
     { /* grew while hashing */
         LOG_ERROR("file is larger than 1 GiB");
         return SENDER_EXIT_FILE_TOO_LARGE;
     }
 
-    const char *base = strrchr(path, '/');
+    const char *base = strrchr(path, '/'); // find the last occurrence of '/' in the file path to extract the base name
     base = (base != NULL) ? base + 1 : path;
-    if (*base == '\0' || strlen(base) > UFT_MAX_NAME_LEN)
+    if (*base == '\0' || strlen(base) > UFT_MAX_NAME_LEN) // validate the base name length
     {
         LOG_ERROR("cannot derive a valid file name from %s", path);
         return SENDER_EXIT_BAD_NAME;
     }
-    snprintf(hello->name, sizeof hello->name, "%s", base);
+
+    snprintf(hello->name, sizeof hello->name, "%s", base); // copy the base name into the uft_hello structure
+    return SENDER_EXIT_OK;
+}
+
+static int do_handshake(int fd, struct sockaddr_in *peer, const uft_hello *hello,
+                        uft_hello_ack *ack)
+{
+    uint8_t out[UFT_MAX_DATAGRAM];
+    uint8_t in[UFT_MAX_DATAGRAM];
+    uft_packet reply;
+
+    // Phase 2: HELLO. Send the HELLO packet and await a HELLO_ACK.
+    ssize_t len = uft_pack_hello(out, sizeof out, hello);
+
+    if (len < 0)
+    {
+        LOG_ERROR("failed to pack HELLO");
+        return SENDER_EXIT_PROTOCOL;
+    }
+
+    LOG_INFO("sending HELLO");
+
+    int rc = send_and_await(fd, peer, out, (size_t)len,
+                            UFT_HELLO_ACK, 0, 0,
+                            &reply, in, sizeof in, NULL);
+
+    if (rc != SENDER_EXIT_OK)
+        return rc;
+
+    // Phase 3: HELLO_ACK. Validate the HELLO_ACK received from the receiver.
+    if (uft_parse_hello_ack(&reply, ack) != 0)
+    {
+        LOG_ERROR("malformed HELLO_ACK");
+        return SENDER_EXIT_PROTOCOL;
+    }
+
+    LOG_INFO("HELLO_ACK: session=%08x data_port=%u block_size=%u "
+             "resume_from=%" PRIu64,
+             ack->session_id, ack->data_port, ack->block_size, ack->resume_from);
+
+    rc = validate_ack(ack);
+    if (rc != SENDER_EXIT_OK)
+        return rc;
+
+    /* From here on, everything is sent to the ephemeral port. The same
+    socket is used; The receiver child process pins our source address and port. */
+
+    peer->sin_port = htons(ack->data_port);
+    LOG_INFO("switching to data port %u", ack->data_port);
     return SENDER_EXIT_OK;
 }
 
 int main(int argc, char **argv)
 {
-    uft_log_init("sender");
-    net_init_failure_injection();
+    uft_log_init("sender");       // initialize the logging system with the prefix "sender"
+    net_init_failure_injection(); // initialize the network failure injection system for testing purposes
 
     const char *server_ip, *path;
     uint16_t port;
@@ -217,11 +279,7 @@ int main(int argc, char **argv)
     int fd = -1;
     uft_hello hello;
     struct sockaddr_in peer;
-    uint8_t out[UFT_MAX_DATAGRAM];
-    uint8_t in[UFT_MAX_DATAGRAM];
-    uft_packet reply;
     uft_hello_ack ack;
-    ssize_t len;
     unsigned long retx = 0; /* retransmissions across the whole run (data + FIN) */
 
     int rc = parse_args(argc, argv, &server_ip, &path, &port);
@@ -252,56 +310,20 @@ int main(int argc, char **argv)
         goto done;
     }
 
-    len = uft_pack_hello(out, sizeof out, &hello);
-    if (len < 0)
-    {
-        LOG_ERROR("failed to pack HELLO");
-        rc = SENDER_EXIT_PROTOCOL;
-        goto done;
-    }
-
     LOG_INFO("sending HELLO to %s:%u", server_ip, port);
-
-    rc = send_and_await(fd, &peer, out, (size_t)len,
-                        UFT_HELLO_ACK, 0, 0,
-                        &reply, in, sizeof in, NULL);
-
+    rc = do_handshake(fd, &peer, &hello, &ack);
     if (rc != SENDER_EXIT_OK)
         goto done;
-
-    if (uft_parse_hello_ack(&reply, &ack) != 0)
-    {
-        LOG_ERROR("malformed HELLO_ACK");
-        rc = SENDER_EXIT_PROTOCOL;
-        goto done;
-    }
-
-    LOG_INFO("HELLO_ACK: session=%08x data_port=%u block_size=%u "
-             "resume_from=%" PRIu64,
-             ack.session_id, ack.data_port, ack.block_size, ack.resume_from);
-
-    rc = validate_ack(&ack);
-    if (rc != SENDER_EXIT_OK)
-        goto done;
-
-    /* From here on, everything is sent to the ephemeral port. The same
-    socket is used; The receiver child process pins our source address and port. */
-
-    peer.sin_port = htons(ack.data_port);
-    LOG_INFO("switching to data port %u", ack.data_port);
 
     if (hello.file_size == 0)
         LOG_INFO("file is empty, going straight to FIN");
-        
+
     rc = sender_run(fd, &peer, file_fd, ack.session_id,
                     hello.file_size, ack.block_size, ack.resume_from, &retx);
 
     if (rc != SENDER_EXIT_OK)
         goto done;
-    
-    
-    /* Phase 4: FIN. Without it the receiver never renames the .part into
-     * the final file. */
+
     rc = send_fin(fd, &peer, ack.session_id,
                   blocks_for(hello.file_size, ack.block_size), &retx);
     if (rc != SENDER_EXIT_OK)
