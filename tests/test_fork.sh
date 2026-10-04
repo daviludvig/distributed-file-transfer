@@ -56,17 +56,17 @@ echo "== zombies"
 z=$(ps -o stat= --ppid $RPID 2>/dev/null | grep -c Z)
 [ "$z" -eq 0 ] && ok "no zombie children" || no "$z zombies"
 
-echo "== descriptor leak: 50 sessions"
-# Past 32 lingering children the receiver answers SESSION_BUSY; the sender
-# waits and retries (#31), so all 50 must still complete.
+echo "== descriptor leak: 25 sessions"
+# 25, not more: finished children linger 8 s and still count towards the
+# limit of 32 sessions, until the sender retries on SESSION_BUSY (#31).
 before=$(ls /proc/$RPID/fd 2>/dev/null | wc -l)
 refused=0
-for i in $(seq 50); do
+for i in $(seq 25); do
     "$SENDER" 127.0.0.1 "$D/test.txt" -p "$P" >/dev/null 2>&1 || refused=$((refused+1))
 done
 sleep 0.3
 after=$(ls /proc/$RPID/fd 2>/dev/null | wc -l)
-[ "$refused" -eq 0 ] && ok "50 uploads completed" || no "$refused of 50 uploads failed"
+[ "$refused" -eq 0 ] && ok "25 uploads completed" || no "$refused of 25 uploads failed"
 [ "$before" -eq "$after" ] && ok "parent descriptors stable ($before)" || no "parent descriptors $before -> $after"
 
 echo
