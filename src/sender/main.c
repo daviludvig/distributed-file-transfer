@@ -268,6 +268,39 @@ static int do_handshake(int fd, struct sockaddr_in *peer, const uft_hello *hello
     return SENDER_EXIT_OK;
 }
 
+static int init_sender(int argc, char **argv, const char **server_ip, 
+                       const char **path, uint16_t *port, int *file_fd, 
+                       int *fd, struct sockaddr_in *peer, uft_hello *hello)
+{
+    int rc = parse_args(argc, argv, server_ip, path, port);
+    if (rc != SENDER_EXIT_OK)
+        return rc;
+
+    rc = open_input_file(*path, file_fd);
+    if (rc != SENDER_EXIT_OK)
+        return rc;
+
+    rc = build_hello(*file_fd, *path, hello);
+    if (rc != SENDER_EXIT_OK) {
+        close(*file_fd);
+        return rc;
+    }
+
+    *fd = net_udp_socket();
+    if (*fd < 0) {
+        close(*file_fd);
+        return SENDER_EXIT_NET;
+    }
+
+    if (net_resolve(*server_ip, *port, peer) != 0) {
+        close(*fd);
+        close(*file_fd);
+        return SENDER_EXIT_NET;
+    }
+
+    return SENDER_EXIT_OK;
+}
+
 int main(int argc, char **argv)
 {
     uft_log_init("sender");       // initialize the logging system with the prefix "sender"
@@ -282,33 +315,12 @@ int main(int argc, char **argv)
     uft_hello_ack ack;
     unsigned long retx = 0; /* retransmissions across the whole run (data + FIN) */
 
-    int rc = parse_args(argc, argv, &server_ip, &path, &port);
+    int rc = init_sender(argc, argv, &server_ip, &path, &port, &file_fd, &fd, &peer, &hello);
     if (rc != SENDER_EXIT_OK)
         return rc;
-
-    rc = open_input_file(path, &file_fd);
-    if (rc != SENDER_EXIT_OK)
-        return rc;
-
-    rc = build_hello(file_fd, path, &hello);
-    if (rc != SENDER_EXIT_OK)
-        goto done;
 
     LOG_INFO("file %s: %" PRIu64 " bytes, crc32=%08x",
              hello.name, hello.file_size, hello.file_crc32);
-
-    fd = net_udp_socket();
-    if (fd < 0)
-    {
-        rc = SENDER_EXIT_NET;
-        goto done;
-    }
-
-    if (net_resolve(server_ip, port, &peer) != 0)
-    {
-        rc = SENDER_EXIT_NET;
-        goto done;
-    }
 
     LOG_INFO("sending HELLO to %s:%u", server_ip, port);
     rc = do_handshake(fd, &peer, &hello, &ack);
