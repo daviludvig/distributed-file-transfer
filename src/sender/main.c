@@ -255,13 +255,12 @@ static int do_handshake(int *fd, struct sockaddr_in *peer, const uft_hello *hell
                 return rc;
 
             peer->sin_port = htons(ack->data_port); // update the peer address to the ephemeral data port
+            LOG_INFO("switching to data port %u", ack->data_port);
             return SENDER_EXIT_OK;                  // success, received the expected packet
         }
 
         if (rc != SENDER_EXIT_REFUSED)
             return rc;
-
-        return rc;
 
         /* An ERR arrived, so `reply` is valid. Which one? */
         uint16_t code = 0;
