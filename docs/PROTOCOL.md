@@ -155,7 +155,7 @@ offset  size  field
 | ---: | ------------------ | ---------------------------------------------------------------- |
 |    1 | `SESSION_BUSY`     | Another session holds the lock on this file's `.part` (§7.2), or the receiver is at `MAX_SESSIONS`. Either way: retry later. |
 |    2 | `IDENTITY_CONFLICT`| Same name in progress but a different `file_crc32`/`file_size`.  |
-|    3 | `IO_ERROR`         | `pwrite`/`open`/`rename` failed on the receiver.                 |
+|    3 | `IO_ERROR`         | `pwrite`/`open`/`link` failed on the receiver, or 999 copies of the name already exist. |
 |    4 | `CRC_MISMATCH`     | Whole-file CRC did not match at FIN time.                        |
 |    5 | `NO_SPACE`         | `ENOSPC` while writing.                                          |
 |    6 | `BAD_REQUEST`      | Malformed HELLO, oversized name, path separator in name.         |
@@ -331,7 +331,7 @@ Resume flow after the sender is killed mid-transfer:
 4. If a `.part` for the same name exists but with a *different* crc32, that is a
    different file being uploaded under the same name: the receiver starts a
    separate `.part` (the crc32 is in the filename, so they cannot collide) and
-   resolves the final-name clash at rename time (§7).
+   resolves the final-name clash when it publishes the file (§7.3).
 
 Why the minimum: the `.meta` only promises what the `.part` holds, and they
 are two files. If the `.part` is shorter than the watermark (truncated by
@@ -354,7 +354,7 @@ Given a receiver directory `D`, a file `report.pdf` with CRC `a1b2c3d4`:
 | --------------------------------- | ------------------------------------------ |
 | `D/.report.pdf.a1b2c3d4.part`     | Partial data, written with `pwrite`.       |
 | `D/.report.pdf.a1b2c3d4.meta`     | Sidecar state, see below.                  |
-| `D/report.pdf`                    | Final file, created by `rename()` at FIN.  |
+| `D/report.pdf`                    | Final file, created by `link()` at FIN.    |
 
 The dot prefix keeps in-flight files out of casual `ls` and gives the web server
 an unambiguous rule for the `transferring` status.
@@ -406,19 +406,27 @@ On FIN, in this order:
 3. Stream the `.part` through the 32 KB buffer and recompute CRC-32.
 4. On mismatch → `ERR CRC_MISMATCH`, keep the `.part` (it may be resumable),
    linger (§3.7), exit.
-5. Resolve the destination name: if `D/report.pdf` exists, try
-   `report (1).pdf`, `report (2).pdf`, … up to 999.
-6. `rename()` the `.part` to the destination. `rename` within one filesystem is
-   atomic, so a reader never sees a half file under the final name.
+5. Publish under a free name: `link()` the `.part` to `D/report.pdf`; on
+   `EEXIST`, try `report (1).pdf`, `report (2).pdf`, … up to 999, then
+   `ERR IO_ERROR`. The suffix goes before the last dot (`a.tar (1).gz`), or at
+   the end when there is none or the name starts with it (`.rc (1)`).
+6. `unlink()` the `.part` name. The file now lives under the final name only.
 7. `unlink()` the `.meta`.
 8. Send `FIN_ACK status=0`. Keep it as the final reply and linger (§3.7), then
    exit.
+
+`link` rather than `rename`: `rename` silently replaces an existing file,
+while `link` fails with `EEXIST`. Testing whether a name is free and taking it
+is that one call, so two sessions finishing at once cannot both choose the
+same name. Like `rename`, `link` is atomic: a reader sees no file or the whole
+file under the final name, never half of it. The same file uploaded twice is
+stored twice, as `report.pdf` and `report (1).pdf`.
 
 Step 7 before step 8 matters: if we ACKed first and crashed, a stale `.meta`
 would make the web server report a completed file as still transferring.
 
 > **Assignment footnote check.** The brief forbids invoking native commands via
-> `system()`/`popen()`/`exec()`. `fsync(2)` and `rename(2)` here are direct
+> `system()`/`popen()`/`exec()`. `fsync(2)`, `link(2)` and `rename(2)` here are direct
 > syscalls, not spawned commands. Confirm this reading with the professor before
 > the defence; the fallback is to drop `fsync` and rely on `META_CHECKPOINT`
 > alone, which costs nothing in the client-crash scenario the brief actually asks
