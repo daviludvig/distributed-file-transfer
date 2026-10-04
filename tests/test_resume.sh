@@ -120,7 +120,9 @@ else
     bad "sender exit $?"
 fi
 check_resume "$W/final.log" "$disk"
-cmp -s "$W/a/x.bin" "$W/in/x.bin" && ok "byte-identical to the source" \
+# The other x.bin already took the name, so this one is published beside it
+# instead of replacing it (#9).
+cmp -s "$W/a/x.bin" "$W/in/x (1).bin" && ok "byte-identical to the source, stored as x (1).bin" \
                                   || bad "stored file differs from the source"
 
 # The last child logs how much it wrote: exactly the blocks after resume_from.
@@ -136,7 +138,9 @@ stopped=$(grep -c "restarted the upload of x.bin" "$W/receiver.log")
                    || bad "previous children stopped: $stopped, expected 3"
 
 [ $SHRUNK -eq 0 ] && ok "the .part never shrank" || bad "the .part shrank during a restart"
-left=$(ls -A "$W/in" | grep -v '^x.bin$')
+cmp -s "$W/b/x.bin" "$W/in/x.bin" && ok "the other x.bin is still intact" \
+                                 || bad "the other x.bin was replaced or damaged"
+left=$(ls -A "$W/in" | grep -v -e '^x.bin$' -e '^x (1).bin$')
 [ -z "$left" ] && ok "no .part or .meta left behind" || bad "left behind: $left"
 
 echo
