@@ -123,6 +123,20 @@ a.send(FIN, 5); r = a.recv()
 check(r and r[1] == FIN_ACK and sha(open(f"{D}/busy.bin", "rb").read()) == sha(data),
       "the session holding the lock completes undisturbed")
 
+print("== an existing name is never replaced: name (1).ext, name (2).ext")
+first, second = os.urandom(2500), os.urandom(1500)
+for data in (first, first, second):
+    c, r, n = upload("rep.pdf", data)
+    assert r and r[1] == FIN_ACK, r
+files = {f: open(f"{D}/{f}", "rb").read() for f in os.listdir(D) if f.startswith("rep")}
+check(sorted(files) == ["rep (1).pdf", "rep (2).pdf", "rep.pdf"], f"three uploads, three files: {sorted(files)}")
+check(files.get("rep.pdf") == first and files.get("rep (1).pdf") == first and
+      files.get("rep (2).pdf") == second, "each one intact, in upload order")
+for name, expect in [("noext", "noext (1)"), (".rc", ".rc (1)"), ("a.tar.gz", "a.tar (1).gz")]:
+    upload(name, b"one"); upload(name, b"two")
+    check(os.path.exists(f"{D}/{expect}") and open(f"{D}/{expect}", "rb").read() == b"two",
+          f"{name} twice -> {expect}")
+
 print("== name validation in the parent (ERR with session_id 0)")
 c = Client(PORT); r = c.hello(None, b"abc", raw_name=b"a\nblocks_committed=999")
 check(r and r[1] == ERR and err(r)[0] == 6 and r[2] == 0, "newline in name -> ERR 6, sid 0")
