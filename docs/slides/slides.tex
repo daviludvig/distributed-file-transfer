@@ -212,8 +212,8 @@ cliente A      filho A        .a.bin.part      filho C        cliente C (outro h
                                 |    ocupado     |-- SESSION_BUSY ->|
 \end{verbatim}
 \normalsize
-\small C mostra \code{server refused the transfer: code 1} e sai com código 11; nada de C é gravado (a trava vem antes de qualquer escrita). Para enviar, roda de novo depois; a \#31 fará o sender tentar de novo sozinho.\\
-A trava é liberada pelo núcleo quando o processo morre, mesmo com \code{kill -9}.
+\small C recebe a recusa e encerra; nada de C é gravado. Para enviar, roda de novo depois.\\
+A trava é liberada pelo sistema quando o processo morre, mesmo com \code{kill -9}.
 
 \vspace{0.8em}
 \begin{columns}[T]
@@ -221,7 +221,7 @@ A trava é liberada pelo núcleo quando o processo morre, mesmo com \code{kill -
 \textbf{Limite}: no máximo 32 sessões
 \scriptsize
 \begin{verbatim}
-40 HELLOs -> 32 HELLO_ACK + 8 ERR SESSION_BUSY
+sessao 33 -> ERR SESSION_BUSY (recusada)
 \end{verbatim}
 \normalsize
 \small O pai recolhe os filhos que terminam (\code{SIGCHLD}): nenhum zumbi.
@@ -242,17 +242,17 @@ rel.pdf  ->  rel (2).pdf
 
 % ---------------------------------------------------------------------
 \begin{frame}{P3 -- O que o TCP simplificaria}
+\textbf{Com TCP, a confiabilidade deixaria de ser código nosso}: retransmitir, confirmar, ordenar e detectar erros passaria a ser trabalho do sistema operacional.
+\vspace{0.6em}
 \begin{columns}[T]
 \begin{column}{0.32\textwidth}
 \textbf{Sumiria}
 \small
 \begin{itemize}
-  \item retransmissão, timeout, backoff
-  \item \code{seq}, ACK, duplicatas
-  \item CRC por pacote
-  \item porta efêmera (\code{accept()})
-  \item FIN/FIN\_ACK e os 8 s de repetição
-  \item tabela de HELLO repetido
+  \item retransmissão e timeout
+  \item \code{seq}, ACK, duplicatas, CRC por pacote
+  \item porta por sessão (\code{accept()} já separa)
+  \item FIN/FIN\_ACK e HELLO repetido
 \end{itemize}
 \end{column}
 \begin{column}{0.32\textwidth}
@@ -267,14 +267,11 @@ rel.pdf  ->  rel (2).pdf
 \end{itemize}
 \end{column}
 \begin{column}{0.32\textwidth}
-\textbf{Velocidade}
+\textbf{Ficaria mais rápido}
 \small
 \begin{itemize}
-  \item stop-and-wait: 1 bloco por RTT
-  \item loopback: 14,6~MB/s
-  \item RTT 0,5~ms: $\approx$2~MB/s (1 GB em 9 min)
-  \item RTT 50~ms: $\approx$20~KB/s (14 h)
-  \item TCP: janela, limitado pela banda
+  \item stop-and-wait: 1 bloco por ida e volta; quanto mais longe, mais lento
+  \item TCP: vários blocos em trânsito ao mesmo tempo
 \end{itemize}
 \end{column}
 \end{columns}
