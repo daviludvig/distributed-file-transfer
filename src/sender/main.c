@@ -41,7 +41,6 @@ static void usage(const char *argv0)
     fprintf(stderr, "usage: %s <server-ipv4> <path/to/file> [-p PORT]\n", argv0);
 }
 
-
 /**
  * Parses the command-line arguments.
  * @param argc The number of command-line arguments.
@@ -200,14 +199,29 @@ static int build_hello(int file_fd, const char *path, uft_hello *hello)
     return SENDER_EXIT_OK;
 }
 
-static int do_handshake(int fd, struct sockaddr_in *peer, const uft_hello *hello,
+/* This function performs the handshake with the receiver by sending a HELLO packet and awaiting a HELLO_ACK.
+ * It handles retries in case of SESSION_BUSY responses, with exponential backoff.
+ * On success, it fills the uft_hello_ack structure with the received data and updates the peer address to the ephemeral data port.
+ *
+ * @param fd The socket file descriptor.
+ * @param peer A pointer to the sockaddr_in structure containing the receiver's address.
+ * @param hello A pointer to the uft_hello structure containing the HELLO packet data.
+ * @param ack A pointer to the uft_hello_ack structure where the received HELLO_ACK will be stored.
+ * @return SENDER_EXIT_OK on success, otherwise a SENDER_EXIT_* code.
+
+ * HELLO -> HELLO_ACK on the control port. On SESSION_BUSY the HELLO is
+ * resent after a backoff, from a NEW socket: the receiver replays the
+ * HELLO_ACK of a known (ip, port, file) tuple, so reusing the source port
+ * would not be seen as a new client. *fd may therefore change.
+ * On success, *peer already points to the ephemeral data port. */
+static int do_handshake(int *fd, struct sockaddr_in *peer, const uft_hello *hello,
                         uft_hello_ack *ack)
 {
     uint8_t out[UFT_MAX_DATAGRAM];
     uint8_t in[UFT_MAX_DATAGRAM];
     uft_packet reply;
 
-    // Phase 2: HELLO. Send the HELLO packet and await a HELLO_ACK.
+    // Send the HELLO packet and await a HELLO_ACK.
     ssize_t len = uft_pack_hello(out, sizeof out, hello);
 
     if (len < 0)
@@ -216,38 +230,78 @@ static int do_handshake(int fd, struct sockaddr_in *peer, const uft_hello *hello
         return SENDER_EXIT_PROTOCOL;
     }
 
-    int rc = send_and_await(fd, peer, out, (size_t)len,
-                            UFT_HELLO_ACK, 0, 0,
-                            &reply, in, sizeof in, NULL);
+    unsigned int rto = UFT_RTO_INITIAL_MS; // initial 500ms
 
-    if (rc != SENDER_EXIT_OK)
-        return rc;
-
-    // Phase 3: HELLO_ACK. Validate the HELLO_ACK received from the receiver.
-    if (uft_parse_hello_ack(&reply, ack) != 0)
+    for (int attempt = 1;; attempt++)
     {
-        LOG_ERROR("malformed HELLO_ACK");
-        return SENDER_EXIT_PROTOCOL;
+        int rc = send_and_await(*fd, peer, out, (size_t)len,
+                                UFT_HELLO_ACK, 0, 0,
+                                &reply, in, sizeof in, NULL);
+
+        if (rc == SENDER_EXIT_OK)
+        {
+            if (uft_parse_hello_ack(&reply, ack) != 0)
+            {
+                LOG_ERROR("malformed HELLO_ACK");
+                return SENDER_EXIT_PROTOCOL;
+            }
+            LOG_INFO("HELLO_ACK: session=%08x data_port=%u block_size=%u "
+                     "resume_from=%" PRIu64,
+                     ack->session_id, ack->data_port, ack->block_size,
+                     ack->resume_from);
+
+            rc = validate_ack(ack);
+            if (rc != SENDER_EXIT_OK)
+                return rc;
+
+            peer->sin_port = htons(ack->data_port); // update the peer address to the ephemeral data port
+            LOG_INFO("switching to data port %u", ack->data_port);
+            return SENDER_EXIT_OK;                  // success, received the expected packet
+        }
+
+        if (rc != SENDER_EXIT_REFUSED)
+            return rc;
+
+        /* An ERR arrived, so `reply` is valid. Which one? */
+        uint16_t code = 0;
+        char msg[201];
+        msg[0] = '\0';
+
+        if (uft_parse_err(&reply, &code, msg, sizeof msg) != 0)
+            return SENDER_EXIT_PROTOCOL;
+
+        msg[sizeof msg - 1] = '\0';
+
+        if (code != UFT_ERR_SESSION_BUSY)
+            return SENDER_EXIT_REFUSED; /* exit 11 at once */
+
+        if (attempt >= UFT_MAX_RETRIES)
+        {
+            LOG_ERROR("receiver still busy after %d attempts: %s", attempt, msg);
+            return SENDER_EXIT_REFUSED;
+        }
+
+        LOG_WARN("receiver busy (%s), retrying in %u ms (attempt %d/%d)",
+                 msg, rto, attempt, UFT_MAX_RETRIES);
+
+        // sleep for the current RTO duration before retrying
+        struct timespec ts = {
+            .tv_sec = rto / 1000,
+            .tv_nsec = (rto % 1000) * 1000000};
+        nanosleep(&ts, NULL);
+
+        rto = (rto * 2 > UFT_RTO_MAX_MS) ? UFT_RTO_MAX_MS : rto * 2;
+
+        /* New source port for the retry. */
+        close(*fd);
+        *fd = net_udp_socket();
+        if (*fd < 0)
+            return SENDER_EXIT_NET;
     }
-
-    LOG_INFO("HELLO_ACK: session=%08x data_port=%u block_size=%u "
-             "resume_from=%" PRIu64,
-             ack->session_id, ack->data_port, ack->block_size, ack->resume_from);
-
-    rc = validate_ack(ack);
-    if (rc != SENDER_EXIT_OK)
-        return rc;
-
-    /* From here on, everything is sent to the ephemeral port. The same
-    socket is used; The receiver child process pins our source address and port. */
-
-    peer->sin_port = htons(ack->data_port);
-    LOG_INFO("switching to data port %u", ack->data_port);
-    return SENDER_EXIT_OK;
 }
 
-static int init_sender(int argc, char **argv, const char **server_ip, 
-                       const char **path, uint16_t *port, int *file_fd, 
+static int init_sender(int argc, char **argv, const char **server_ip,
+                       const char **path, uint16_t *port, int *file_fd,
                        int *fd, struct sockaddr_in *peer, uft_hello *hello)
 {
     int rc = parse_args(argc, argv, server_ip, path, port);
@@ -259,18 +313,21 @@ static int init_sender(int argc, char **argv, const char **server_ip,
         return rc;
 
     rc = build_hello(*file_fd, *path, hello);
-    if (rc != SENDER_EXIT_OK) {
+    if (rc != SENDER_EXIT_OK)
+    {
         close(*file_fd);
         return rc;
     }
 
     *fd = net_udp_socket();
-    if (*fd < 0) {
+    if (*fd < 0)
+    {
         close(*file_fd);
         return SENDER_EXIT_NET;
     }
 
-    if (net_resolve(*server_ip, *port, peer) != 0) {
+    if (net_resolve(*server_ip, *port, peer) != 0)
+    {
         close(*fd);
         close(*file_fd);
         return SENDER_EXIT_NET;
@@ -301,7 +358,7 @@ int main(int argc, char **argv)
              hello.name, hello.file_size, hello.file_crc32);
 
     LOG_INFO("sending HELLO to %s:%u", server_ip, port);
-    rc = do_handshake(fd, &peer, &hello, &ack);
+    rc = do_handshake(&fd, &peer, &hello, &ack);
     if (rc != SENDER_EXIT_OK)
         goto done;
 

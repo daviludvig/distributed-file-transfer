@@ -123,7 +123,7 @@ int send_and_await(int fd, const struct sockaddr_in *peer,
                 }
 
                 msg[sizeof msg - 1] = '\0';
-                LOG_ERROR("server refused the transfer: code %u (%s)", code, msg);
+                LOG_WARN("server refused the transfer: code %u (%s)", code, msg);
                 return SENDER_EXIT_REFUSED; // exit on server refusal
             }
 
