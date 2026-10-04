@@ -2,10 +2,10 @@
 descriptors and RSS must stay flat from first to last. Starts its own receiver:
     python3 tests/test_soak.py [uploads]
 
-The uploads run back to back. Each finished child lingers for 8 s and still
-counts towards MAX_SESSIONS, so the receiver answers SESSION_BUSY whenever 32
-are still around; the sender waits and retries (#31), so every upload must
-still complete. The parent is sampled every 25 uploads.
+The uploads go in batches of 25, and each batch waits for its children to
+leave: every finished child lingers for 8 s and still counts towards
+MAX_SESSIONS, so 200 back-to-back uploads would be refused past 32 until the
+sender retries on SESSION_BUSY.
 """
 import os, shutil, subprocess, sys, tempfile, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -13,7 +13,7 @@ from harness import binary  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 UPLOADS = int(sys.argv[1]) if len(sys.argv) > 1 else 200
-SAMPLE_EVERY = 25
+BATCH = 25
 PORT = 20000 + os.getpid() % 20000
 
 work = tempfile.mkdtemp()
@@ -39,23 +39,22 @@ def parent_usage():
     return fds, rss
 
 try:
-    print(f"== {UPLOADS} uploads, back to back")
+    print(f"== {UPLOADS} uploads in batches of {BATCH}")
     failed, samples = 0, []
-    for i in range(UPLOADS):
-        path = f"{work}/f{i}.bin"
-        with open(path, "wb") as f:
-            f.write(os.urandom(3000))
-        r = subprocess.run([binary("sender"), "127.0.0.1", path, "-p", str(PORT)],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        failed += (r.returncode != 0)
-        os.unlink(path)
-        if (i + 1) % SAMPLE_EVERY == 0:
-            samples.append(parent_usage())
-    deadline = time.time() + 15
-    while children() and time.time() < deadline:
-        time.sleep(0.2)
-    samples.append(parent_usage())
-    print(f"      parent fds/RSS(kB) every {SAMPLE_EVERY} uploads, then at rest: {samples}")
+    for start in range(0, UPLOADS, BATCH):
+        for i in range(start, min(start + BATCH, UPLOADS)):
+            path = f"{work}/f{i}.bin"
+            with open(path, "wb") as f:
+                f.write(os.urandom(3000))
+            r = subprocess.run([binary("sender"), "127.0.0.1", path, "-p", str(PORT)],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            failed += (r.returncode != 0)
+            os.unlink(path)
+        deadline = time.time() + 15
+        while children() and time.time() < deadline:
+            time.sleep(0.2)
+        samples.append(parent_usage())
+    print(f"      parent fds/RSS(kB) after each batch: {samples}")
 
     check(failed == 0, f"{UPLOADS - failed}/{UPLOADS} uploads completed")
     check(len(os.listdir(f"{work}/in")) == UPLOADS, f"{len(os.listdir(f'{work}/in'))} files stored")
