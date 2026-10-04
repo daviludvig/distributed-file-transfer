@@ -8,6 +8,8 @@ MAX_SESSIONS, so 200 back-to-back uploads would be refused past 32 until the
 sender retries on SESSION_BUSY.
 """
 import os, shutil, subprocess, sys, tempfile, time
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from harness import binary  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 UPLOADS = int(sys.argv[1]) if len(sys.argv) > 1 else 200
@@ -17,7 +19,7 @@ PORT = 20000 + os.getpid() % 20000
 work = tempfile.mkdtemp()
 os.mkdir(f"{work}/in")
 log = open(f"{work}/receiver.log", "w")
-rx = subprocess.Popen([f"{ROOT}/build/receiver", "-p", str(PORT), "-d", f"{work}/in"],
+rx = subprocess.Popen([binary("receiver"), "-p", str(PORT), "-d", f"{work}/in"],
                       stdout=log, stderr=subprocess.STDOUT)
 time.sleep(0.5)
 
@@ -44,7 +46,7 @@ try:
             path = f"{work}/f{i}.bin"
             with open(path, "wb") as f:
                 f.write(os.urandom(3000))
-            r = subprocess.run([f"{ROOT}/build/sender", "127.0.0.1", path, "-p", str(PORT)],
+            r = subprocess.run([binary("sender"), "127.0.0.1", path, "-p", str(PORT)],
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             failed += (r.returncode != 0)
             os.unlink(path)

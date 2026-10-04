@@ -1,14 +1,24 @@
 """#10: kill -9 the session child mid-upload, many times, and check that the
 .meta never claims more than the .part holds.
 
-usage: python3 tests/crash_meta.py <receiver-port> <receiver-dir> <receiver-log> [runs]
+Starts its own receiver on a free port:
+    python3 tests/test_crash_meta.py [runs]
+or runs against one already running:
+    python3 tests/test_crash_meta.py <port> <dir> <receiver-log> [runs]
 """
-import sys, os, re, time, random, signal, zlib
+import atexit, sys, os, re, time, random, signal, zlib
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from uft_drive import *
+from harness import Receiver
 
-PORT, D, LOG = int(sys.argv[1]), sys.argv[2], sys.argv[3]
-RUNS = int(sys.argv[4]) if len(sys.argv) > 4 else 20
+if len(sys.argv) > 3:
+    PORT, D, LOG = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+    RUNS = int(sys.argv[4]) if len(sys.argv) > 4 else 20
+else:
+    rx = Receiver()
+    atexit.register(rx.stop)
+    PORT, D, LOG = rx.port, rx.dir, rx.log
+    RUNS = int(sys.argv[1]) if len(sys.argv) > 1 else 20
 BLOCKS = 2048
 ok = 0
 for run in range(1, RUNS + 1):
