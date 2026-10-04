@@ -123,6 +123,14 @@ int send_and_await(int fd, const struct sockaddr_in *peer,
                 }
 
                 msg[sizeof msg - 1] = '\0';
+
+                /* Busy is temporary (the file is in use, or the receiver is
+                 * at its session limit): let main() try again later. */
+                if (code == UFT_ERR_SESSION_BUSY)
+                {
+                    LOG_WARN("receiver busy: %s", msg);
+                    return SENDER_BUSY;
+                }
                 LOG_ERROR("server refused the transfer: code %u (%s)", code, msg);
                 return SENDER_EXIT_REFUSED; // exit on server refusal
             }

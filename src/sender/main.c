@@ -279,6 +279,70 @@ static int init_sender(int argc, char **argv, const char **server_ip,
     return SENDER_EXIT_OK;
 }
 
+/*
+ * One attempt at the upload: handshake, the blocks from resume_from on, FIN.
+ * peer is taken by value because the handshake switches it to the data port.
+ */
+static int upload_once(int fd, struct sockaddr_in peer, int file_fd,
+                       const uft_hello *hello, unsigned long *retx)
+{
+    uft_hello_ack ack;
+    int rc = do_handshake(fd, &peer, hello, &ack);
+    if (rc != SENDER_EXIT_OK)
+        return rc;
+
+    if (hello->file_size == 0)
+        LOG_INFO("file is empty, going straight to FIN");
+
+    rc = sender_run(fd, &peer, file_fd, ack.session_id,
+                    hello->file_size, ack.block_size, ack.resume_from, retx);
+    if (rc != SENDER_EXIT_OK)
+        return rc;
+
+    return send_fin(fd, &peer, ack.session_id,
+                    blocks_for(hello->file_size, ack.block_size), retx);
+}
+
+/*
+ * The upload, retried while the receiver answers SESSION_BUSY: another
+ * session holds the file, or the receiver is at its session limit. Both are
+ * temporary, so wait with the same backoff as a retransmission (500 ms
+ * doubling up to 4 s, UFT_MAX_RETRIES attempts, about 30 s) and start over
+ * from HELLO. Any other failure ends the upload at once.
+ */
+static int upload(int *fd, const struct sockaddr_in *ctl, int file_fd,
+                  const uft_hello *hello, unsigned long *retx)
+{
+    unsigned wait_ms = UFT_RTO_INITIAL_MS;
+
+    for (int attempt = 1;; attempt++)
+    {
+        int rc = upload_once(*fd, *ctl, file_fd, hello, retx);
+        if (rc != SENDER_BUSY)
+            return rc;
+        if (attempt == UFT_MAX_RETRIES)
+        {
+            LOG_ERROR("receiver still busy after %d attempts", attempt);
+            return SENDER_EXIT_REFUSED;
+        }
+
+        LOG_INFO("retrying in %u ms (attempt %d of %d)",
+                 wait_ms, attempt + 1, UFT_MAX_RETRIES);
+        nanosleep(&(struct timespec){ .tv_sec = wait_ms / 1000,
+                                      .tv_nsec = (long)(wait_ms % 1000) * 1000000L },
+                  NULL);
+        wait_ms = (wait_ms * 2 > UFT_RTO_MAX_MS) ? UFT_RTO_MAX_MS : wait_ms * 2;
+
+        /* A fresh socket is a fresh source port, so the receiver sees a new
+         * client. With the old one, it would replay the HELLO_ACK of the
+         * session that just refused us. */
+        close(*fd);
+        *fd = net_udp_socket();
+        if (*fd < 0)
+            return SENDER_EXIT_NET;
+    }
+}
+
 int main(int argc, char **argv)
 {
     uft_log_init("sender");       // initialize the logging system with the prefix "sender"
@@ -290,7 +354,6 @@ int main(int argc, char **argv)
     int fd = -1;
     uft_hello hello;
     struct sockaddr_in peer;
-    uft_hello_ack ack;
     unsigned long retx = 0; /* retransmissions across the whole run (data + FIN) */
 
     int rc = init_sender(argc, argv, &server_ip, &path, &port, &file_fd, &fd, &peer, &hello);
@@ -301,28 +364,11 @@ int main(int argc, char **argv)
              hello.name, hello.file_size, hello.file_crc32);
 
     LOG_INFO("sending HELLO to %s:%u", server_ip, port);
-    rc = do_handshake(fd, &peer, &hello, &ack);
-    if (rc != SENDER_EXIT_OK)
-        goto done;
+    rc = upload(&fd, &peer, file_fd, &hello, &retx);
+    if (rc == SENDER_EXIT_OK)
+        LOG_INFO("upload complete: %s stored on the receiver (%lu retransmissions)",
+                 hello.name, retx);
 
-    if (hello.file_size == 0)
-        LOG_INFO("file is empty, going straight to FIN");
-
-    rc = sender_run(fd, &peer, file_fd, ack.session_id,
-                    hello.file_size, ack.block_size, ack.resume_from, &retx);
-
-    if (rc != SENDER_EXIT_OK)
-        goto done;
-
-    rc = send_fin(fd, &peer, ack.session_id,
-                  blocks_for(hello.file_size, ack.block_size), &retx);
-    if (rc != SENDER_EXIT_OK)
-        goto done;
-
-    LOG_INFO("upload complete: %s stored on the receiver (%lu retransmissions)",
-             hello.name, retx);
-
-done:
     if (fd >= 0)
         close(fd);
     close(file_fd);
