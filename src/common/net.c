@@ -203,3 +203,28 @@ const char *net_addr_str(const struct sockaddr_in *a, char *buf, size_t cap)
     snprintf(buf, cap, "%s:%u", ip, ntohs(a->sin_port));
     return buf;
 }
+
+
+/**
+ * Parse a port number from a string.
+ * atoi would turn "abc" into 0, which makes the kernel pick a random port,
+ * and the uint16_t cast turns 70000 into 4464. Same rule as the sender. 
+
+ * @param s The string to parse.
+ * @param out The parsed port number.
+ * @return 0 on success, -1 on failure.
+ */
+int parse_port(const char *s, uint16_t *out)
+{
+    char *end;
+    errno = 0;
+    long v = strtol(s, &end, 10); // parse the string as a long integer in base 10
+
+    // v is the parsed value, end points to the first character after the number,
+    // and errno is set if an error occurred during parsing
+    if (errno != 0 || end == s || *end != '\0' || v < 1 || v > 65535)
+        return -1;
+
+    *out = (uint16_t)v;
+    return 0;
+}
