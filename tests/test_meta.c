@@ -1,10 +1,7 @@
 /*
  * Unit test for receiver/meta.c: meta_store and meta_load round-trip, and
- * meta_load rejects what it must. Build and run:
- *
- *   gcc -std=c11 -Wall -Wextra -Werror -D_GNU_SOURCE -Isrc \
- *       tests/test_meta.c src/receiver/meta.c src/common/log.c -o build/test_meta
- *   ./build/test_meta
+ * meta_load rejects what it must. Built and run by `make unit` (and
+ * `make test`).
  */
 #include "receiver/meta.h"
 
