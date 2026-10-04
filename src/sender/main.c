@@ -236,8 +236,6 @@ static int do_handshake(int fd, struct sockaddr_in *peer, const uft_hello *hello
         return SENDER_EXIT_PROTOCOL;
     }
 
-    LOG_INFO("sending HELLO");
-
     int rc = send_and_await(fd, peer, out, (size_t)len,
                             UFT_HELLO_ACK, 0, 0,
                             &reply, in, sizeof in, NULL);
