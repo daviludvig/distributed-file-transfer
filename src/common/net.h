@@ -30,4 +30,7 @@ ssize_t net_recv_intr(int fd, struct sockaddr_in *from, uint8_t *buf, size_t cap
 bool net_same_peer(const struct sockaddr_in *a, const struct sockaddr_in *b);
 const char *net_addr_str(const struct sockaddr_in *a, char *buf, size_t cap);
 
+int parse_port(const char *s, uint16_t *out);
+
+
 #endif /* UFT_NET_H */

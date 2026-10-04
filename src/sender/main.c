@@ -41,26 +41,6 @@ static void usage(const char *argv0)
     fprintf(stderr, "usage: %s <server-ipv4> <path/to/file> [-p PORT]\n", argv0);
 }
 
-/**
- * Parse a port number from a string.
- * @param s The string to parse.
- * @param out The parsed port number.
- * @return 0 on success, -1 on failure.
- */
-static int parse_port(const char *s, uint16_t *out)
-{
-    char *end;
-    errno = 0;
-    long v = strtol(s, &end, 10); // parse the string as a long integer in base 10
-
-    // v is the parsed value, end points to the first character after the number,
-    // and errno is set if an error occurred during parsing
-    if (errno != 0 || end == s || *end != '\0' || v < 1 || v > 65535)
-        return -1;
-
-    *out = (uint16_t)v;
-    return 0;
-}
 
 /**
  * Parses the command-line arguments.
