@@ -226,7 +226,14 @@ ssize_t uft_pack_err(uint8_t *out, size_t cap, uint32_t session_id,
 }
 
 /**
- * This func parses an ERR message.
+ * This func parses an ERR message. 
+ * @param p Pointer to the uft_packet structure containing the ERR message.
+ * @param code Pointer to a uint16_t variable where the error code will be stored.
+ * @param msg Pointer to a character buffer where the error message will be stored.
+ * @param msg_cap The capacity of the msg buffer in bytes.
+ * @return 0 on success, or a negative error code indicating the type of failure:
+ *         UFT_E_TYPE    - the packet is not of type UFT_ERR
+ *         UFT_E_PAYLOAD - the payload is malformed or too short
  */
 int    uft_parse_err(const uft_packet *p, uint16_t *code,
                       char *msg, size_t msg_cap) 
