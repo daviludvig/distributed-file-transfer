@@ -1,7 +1,7 @@
 # File created to test Issue #6
 # Currently, before commiting, the sender side runs:
-# - ./tests/check_sender.sh quick
-# - ./tests/check_sender.sh full
+# - bash tests/test_sender.sh quick
+# - bash tests/test_sender.sh full
 # - make DEBUG=1
 # - ./tests/junk.py 
 # - ./tests/junk.py 9000 peer

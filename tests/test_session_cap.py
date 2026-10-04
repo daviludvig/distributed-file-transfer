@@ -6,6 +6,7 @@ Starts its own receiver, so nothing else needs to be running:
 import os, shutil, subprocess, sys, tempfile, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from uft_drive import *  # noqa: E402,F403
+from harness import binary  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MAX_SESSIONS = 32                      # src/receiver/control.c
@@ -13,7 +14,7 @@ PORT = 20000 + os.getpid() % 20000
 work = tempfile.mkdtemp()
 os.mkdir(f"{work}/in")
 log = open(f"{work}/receiver.log", "w")
-rx = subprocess.Popen([f"{ROOT}/build/receiver", "-p", str(PORT), "-d", f"{work}/in"],
+rx = subprocess.Popen([binary("receiver"), "-p", str(PORT), "-d", f"{work}/in"],
                       stdout=log, stderr=subprocess.STDOUT)
 time.sleep(0.5)
 

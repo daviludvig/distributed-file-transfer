@@ -1,17 +1,25 @@
 """End-to-end checks of the receiver child, driven by tests/uft_drive.py.
 
-usage (the directory must start empty):
-    ./build/receiver -p 9100 -d /tmp/uft-in &
-    python3 tests/receiver_scenarios.py 9100 /tmp/uft-in tests/assets
+Starts its own receiver on a free port:
+    python3 tests/test_receiver_scenarios.py
+or runs against one already running (its directory must start empty):
+    python3 tests/test_receiver_scenarios.py 9100 /tmp/uft-in tests/assets
 
 Covers #18 build-order steps 7-9 plus the proposed ERR/linger contract.
 Exits non-zero if any check fails.
 """
-import hashlib, os, struct, sys, zlib
+import atexit, hashlib, os, struct, sys, zlib
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from uft_drive import *  # noqa: E402,F403
+from harness import Receiver  # noqa: E402
 
-PORT, D, SRC = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+if len(sys.argv) > 1:
+    PORT, D, SRC = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+else:
+    rx = Receiver()
+    atexit.register(rx.stop)
+    PORT, D = rx.port, rx.dir
+    SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
 ok = fail = 0
 def check(cond, what):
     global ok, fail
