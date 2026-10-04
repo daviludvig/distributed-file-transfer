@@ -1,6 +1,9 @@
 #ifndef UFT_LOG_H
 #define UFT_LOG_H
 
+#include <time.h>
+#include <stdint.h>
+
 typedef enum {
     UFT_LOG_ERROR = 0,
     UFT_LOG_WARN,
@@ -17,5 +20,7 @@ void uft_log(uft_log_level level, const char *fmt, ...)
 #define LOG_WARN(...)  uft_log(UFT_LOG_WARN,  __VA_ARGS__)
 #define LOG_INFO(...)  uft_log(UFT_LOG_INFO,  __VA_ARGS__)
 #define LOG_DEBUG(...) uft_log(UFT_LOG_DEBUG, __VA_ARGS__)
+
+uint64_t now_ms(void);
 
 #endif /* UFT_LOG_H */

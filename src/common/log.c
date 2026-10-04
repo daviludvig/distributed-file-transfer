@@ -5,6 +5,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <time.h>
+#include <stdint.h>
 
 static uft_log_level  g_level  = UFT_LOG_INFO;
 static const char    *g_prefix = "uft";
@@ -51,4 +53,15 @@ void uft_log(uft_log_level level, const char *fmt, ...)
      */
     ssize_t w = write(STDERR_FILENO, line, len);
     (void)w;   /* glibc marks write as warn_unused_result */
+}
+
+/**
+ * Get the current time in milliseconds.
+ * @return The current time in milliseconds.
+ */
+uint64_t now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
 }

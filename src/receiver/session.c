@@ -140,12 +140,12 @@ static int open_part(session_state *s)
     return KEEP_GOING;
 }
 
-static uint64_t now_ms(void)
-{
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000u;
-}
+// static uint64_t now_ms(void)
+// {
+//     struct timespec ts;
+//     clock_gettime(CLOCK_MONOTONIC, &ts);
+//     return (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000u;
+// }
 
 /*
  * Waits until `deadline` for a datagram that belongs to this session.

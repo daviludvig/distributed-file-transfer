@@ -16,16 +16,6 @@
 #include <unistd.h>
 #include <stdbool.h>
 
-/**
- * Get the current time in milliseconds.
- * @return The current time in milliseconds.
- */
-static uint64_t now_ms(void)
-{
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
-}
 
 /* Returns the number of blocks needed to store a file of the given size.
  * If the file is empty, returns 0
