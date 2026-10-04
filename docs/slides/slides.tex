@@ -1,0 +1,343 @@
+\documentclass[aspectratio=169,11pt]{beamer}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[brazil]{babel}
+\usepackage{booktabs}
+
+\usetheme{default}
+\setbeamertemplate{navigation symbols}{}
+\setbeamertemplate{footline}{\hfill\insertframenumber/\inserttotalframenumber\hspace{1em}\vspace{0.6em}}
+\setbeamerfont{frametitle}{series=\bfseries}
+\setbeamercolor{frametitle}{fg=black}
+\setbeamercolor{structure}{fg=black!75}
+\newcommand{\code}[1]{\texttt{#1}}
+
+\title{Transferência de Arquivos Distribuída}
+\subtitle{Roteiro da defesa (uso interno)}
+\author{Clara Rosa Oliveira Gonçalves \and Davi Ludvig Longen Machado \and Julia Macedo de Castro}
+\institute{INE5418 -- Computação Distribuída -- 2026/2}
+\date{}
+
+\begin{document}
+
+\begin{frame}
+  \titlepage
+\end{frame}
+
+% ---------------------------------------------------------------------
+\begin{frame}[fragile]{Arquitetura}
+\footnotesize
+\begin{verbatim}
+sender --UDP :9000 HELLO ---------> receiver (pai)
+       <-------- HELLO_ACK (porta P)    | fork(): um filho por envio
+sender --UDP :P  DATA / FIN ------> receiver (filho) ---> diretorio/
+                                                            a.bin
+                                                            .a.bin.<crc>.part
+                                                            .a.bin.<crc>.meta
+curl --HTTP :8090 GET /files -----> servidor web (Go) --le---^
+\end{verbatim}
+\normalsize
+\begin{itemize}
+  \item 3 programas: \code{sender} (C), \code{receiver} (C), \code{fileserver} (Go).
+  \item O servidor web não fala com o receiver: \textbf{a interface é o diretório}.
+  \item Só sockets Berkeley e biblioteca padrão; nada de \code{system}/\code{exec}.
+\end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------------
+\begin{frame}[fragile]{Formato da mensagem}
+\begin{verbatim}
+byte 0      1      2         4          8                  16        20
+     +------+------+---------+----------+------------------+---------+
+     | tipo |flags | tamanho |  sessao  | seq (n. do bloco)| CRC-32  |
+     |  1   |  1   |    2    |    4     |        8         |    4    |
+     +------+------+---------+----------+------------------+---------+
+     | dados: de 0 a 1024 bytes                                      |
+     +---------------------------------------------------------------+
+\end{verbatim}
+\begin{itemize}
+  \item 7 tipos: \code{HELLO}, \code{HELLO\_ACK}, \code{DATA}, \code{ACK}, \code{FIN}, \code{FIN\_ACK}, \code{ERR}.
+  \item \code{seq} é o índice do bloco (não 0/1): acha duplicata, posição ($\code{seq}\times1024$) e ponto de retomada.
+  \item Maior mensagem: 1044 bytes, cabe num pacote sem fragmentar. Memória por processo $\le$ 32~KB.
+\end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------------
+\begin{frame}[fragile]{P1 -- Retransmissão e entrega}
+\begin{columns}[T]
+\begin{column}{0.48\textwidth}
+\begin{itemize}
+  \item \textbf{Stop-and-wait}: 1 bloco em trânsito, avança só com o \code{ACK} do mesmo \code{seq}.
+  \item Timeout 500~ms, dobra até 4000~ms; desiste após 10 tentativas ($\approx$31,5~s).
+  \item \textbf{ACK perdido}: o filho vê \code{seq == expected-1}, \emph{não regrava}, reenvia o ACK.
+  \item \textbf{Corrupção}: CRC falha $\Rightarrow$ descarta $\Rightarrow$ vira perda.
+  \item \textbf{Fim a fim}: no \code{FIN}, CRC do arquivo inteiro, depois \code{link} atômico.
+\end{itemize}
+\end{column}
+\begin{column}{0.5\textwidth}
+\scriptsize
+\begin{verbatim}
+cliente           filho (expected = n)
+ |-- DATA n ------->| grava; expected=n+1
+ |   X<----- ACK n -| ACK perdido
+ | (timeout 500 ms) |
+ |-- DATA n ------->| seq == expected-1:
+ |<---- ACK n ------| nao regrava, confirma
+ |-- DATA n+1 ----->|
+\end{verbatim}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ---------------------------------------------------------------------
+\begin{frame}[fragile]{P1 -- Queda do cliente}
+\footnotesize
+\begin{verbatim}
+cliente (1a exec)        pai :9000          filho A          disco
+  |-- DATA ... 128584 ---------------------->|-- pwrite --> .part
+  X  kill -9                                 |-- a cada 256 -> .meta (128512)
+cliente (2a exec)          |                 | (parado, segura o .part)
+  |-- HELLO (mesmo CRC) -->| resume = min(.meta 128512, .part 128585)
+  |                        |-- SIGTERM ----->X
+  |<- HELLO_ACK (128512) --|-- fork --> filho B
+  |-- DATA 128512 ... FIN ---------------->| mesma posicao; CRC final; link
+\end{verbatim}
+\normalsize
+\begin{itemize}
+  \item Estado só no servidor: \code{.part} (dados) + \code{.meta} (promessa de blocos gravados).
+  \item \code{fsync} do \code{.part} \emph{antes} de gravar o \code{.meta}: a promessa nunca adianta os dados.
+  \item Reenviar até 255 blocos é inofensivo: regravar na mesma posição não muda o arquivo.
+\end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------------
+\begin{frame}{P1 -- Números}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\textbf{500 MB, três \code{kill -9} no cliente}\\[0.4em]
+\small
+\begin{tabular}{rrr}
+\toprule
+no disco & \code{resume\_from} & reenviados \\
+\midrule
+128\,585 & 128\,512 & 73 \\
+256\,737 & 256\,512 & 225 \\
+384\,807 & 384\,768 & 39 \\
+\bottomrule
+\end{tabular}\\[0.4em]
+Arquivo final idêntico (\code{test\_resume.sh}).
+\end{column}
+\begin{column}{0.46\textwidth}
+\textbf{Por que checkpoint a cada 256}\\[0.4em]
+\small
+\begin{tabular}{lr}
+\toprule
+salva o progresso & 10 MB \\
+\midrule
+a cada 256 blocos & 0,92 s \\
+a cada bloco & 30,12 s \\
+\bottomrule
+\end{tabular}\\[0.4em]
+\code{fsync} é lento: 33$\times$ mais devagar.\\
+1 GB: $\approx$90 s contra $\approx$50 min.
+\end{column}
+\end{columns}
+\end{frame}
+
+% ---------------------------------------------------------------------
+\begin{frame}[fragile]{P2 -- Clientes concorrentes}
+\footnotesize
+\begin{verbatim}
+cliente A          cliente B          pai (:9000)        filho A (:P1)    filho B (:P2)
+  |-- HELLO a.bin ------------------------>| fork -------->|
+  |<-- HELLO_ACK (P1) ---------------------|
+                     |-- HELLO b.bin ----->| fork ------------------------->|
+                     |<-- HELLO_ACK (P2) --|  (volta a escutar)
+  |-- DATA/FIN --------------------------------------------->|
+                     |-- DATA/FIN ------------------------------------------->|
+\end{verbatim}
+\normalsize
+\begin{itemize}
+  \item Pai só na porta de controle; cada sessão num \textbf{processo} e numa \textbf{porta} próprios.
+  \item Nada de memória compartilhada: sem trava no caminho dos dados; um filho que cai não derruba os outros.
+  \item Processos e não threads: o custo do \code{fork} é pago 1 vez por envio, não por pacote.
+  \item Teste: 5 envios de 100 MB ao mesmo tempo, 5 filhos, 5 arquivos idênticos em 8 s.
+\end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------------
+\begin{frame}[fragile]{P2 -- O mesmo arquivo em duas sessões (1/2)}
+\begin{columns}[T]
+\begin{column}{0.49\textwidth}
+\textbf{HELLO repetido} (o HELLO\_ACK se perdeu)
+\scriptsize
+\begin{verbatim}
+cliente            pai (:9000)
+ |-- HELLO -------->| fork -> filho (P)
+ |  X<-- HELLO_ACK -| perdido
+ | (timeout)        |
+ |-- HELLO -------->| ja esta na tabela:
+ |<-- HELLO_ACK ----| o MESMO ACK, sem fork
+\end{verbatim}
+\normalsize
+\small Tabela de 16 handshakes recentes.\\
+Com 50\% de perda: 6 filhos para 5 envios antes; 5 depois.
+\end{column}
+\begin{column}{0.49\textwidth}
+\textbf{Cliente reiniciado} (mesma máquina, outra porta)
+\scriptsize
+\begin{verbatim}
+cliente 1  pai (:9000)   filho antigo
+ X kill -9     |           | parado
+cliente 2      |           |
+ |-- HELLO --->| mesmo arquivo,
+ |             | outra porta
+ |             |-- SIGTERM->X
+ |<-HELLO_ACK -|-- fork -> filho novo: retoma
+\end{verbatim}
+\normalsize
+\small O filho antigo estava parado, com o .part aberto.\\ Retomada imediata, sem esperar 60 s.\\
+Custo aceito: dois envios do mesmo arquivo, juntos, na mesma máquina, viram reinício.
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{P2 -- O mesmo arquivo em duas sessões (2/2)}
+\textbf{Outra máquina}: trava exclusiva (\code{flock}) no \code{.part}
+\scriptsize
+\begin{verbatim}
+cliente A      filho A        .a.bin.part      filho C        cliente C (outro host)
+ |-- DATA ----->| flock: ok --->| trava de A     |<-- HELLO a.bin --|
+ |<-- ACK ------|               |<-- flock ------|                  |
+                                |    ocupado     |-- SESSION_BUSY ->|
+                                                                    X sai
+\end{verbatim}
+\normalsize
+\small A trava é liberada pelo núcleo quando o processo morre, mesmo com \code{kill -9}.
+
+\vspace{0.8em}
+\begin{columns}[T]
+\begin{column}{0.49\textwidth}
+\textbf{Limite}: no máximo 32 sessões
+\scriptsize
+\begin{verbatim}
+sessao 33 -> ERR SESSION_BUSY (recusada)
+\end{verbatim}
+\normalsize
+\small O pai recolhe os filhos que terminam (\code{SIGCHLD}): nenhum zumbi.
+\end{column}
+\begin{column}{0.49\textwidth}
+\textbf{Mesmo nome}: nunca substitui
+\scriptsize
+\begin{verbatim}
+rel.pdf  ->  rel.pdf
+rel.pdf  ->  rel (1).pdf
+rel.pdf  ->  rel (2).pdf
+\end{verbatim}
+\normalsize
+\small Nome livre escolhido e ocupado numa operação só (\code{link}).
+\end{column}
+\end{columns}
+\end{frame}
+
+% ---------------------------------------------------------------------
+\begin{frame}{P3 -- O que o TCP simplificaria}
+\textbf{Com TCP, a confiabilidade deixaria de ser código nosso}: retransmitir, confirmar, ordenar e detectar erros passaria a ser trabalho do sistema operacional.
+\vspace{0.6em}
+\begin{columns}[T]
+\begin{column}{0.32\textwidth}
+\textbf{Sumiria}
+\small
+\begin{itemize}
+  \item retransmissão e timeout
+  \item \code{seq}, ACK, duplicatas, CRC por pacote
+  \item porta por sessão (\code{accept()} já separa)
+  \item FIN/FIN\_ACK e HELLO repetido
+\end{itemize}
+\end{column}
+\begin{column}{0.32\textwidth}
+\textbf{Ficaria igual}
+\small
+\begin{itemize}
+  \item retomada: \code{.part}, \code{.meta}, CRC do arquivo
+  \item um processo por cliente
+  \item \code{flock}
+  \item publicação atômica
+  \item servidor web
+\end{itemize}
+\end{column}
+\begin{column}{0.32\textwidth}
+\textbf{Ficaria mais rápido}
+\small
+\begin{itemize}
+  \item stop-and-wait: 1 bloco por ida e volta; quanto mais longe, mais lento
+  \item TCP: vários blocos em trânsito ao mesmo tempo
+\end{itemize}
+\end{column}
+\end{columns}
+\vspace{0.6em}
+\centering\emph{TCP dá um fluxo de bytes confiável, não uma transferência de arquivos confiável.}
+\end{frame}
+
+% ---------------------------------------------------------------------
+\begin{frame}{Onde estão os sockets}
+\scriptsize
+\begin{tabular}{@{}lp{5.6cm}p{6.6cm}@{}}
+\toprule
+\textbf{Programa} & \textbf{O quê} & \textbf{Onde} \\
+\midrule
+receiver & \code{socket()} da porta de controle & \code{receiver/main.c:39} (\code{net.c:48}) \\
+receiver & \code{bind()} na porta 9000 & \code{receiver/main.c:41} (\code{net.c:61}) \\
+receiver & espera HELLO: \code{recvfrom()} & \code{control\_loop}, \code{control.c:309} \\
+receiver & \code{socket()} da sessão & \code{handle\_hello}, \code{control.c:201} \\
+receiver & \code{bind()} na porta 0 (núcleo escolhe P) & \code{control.c:211} \\
+receiver & descobre P: \code{getsockname()} & \code{control.c:222} \\
+receiver & \code{fork()} & \code{control.c:254} \\
+receiver & filho fecha controle / pai fecha dados & \code{control.c:264} / \code{:296} \\
+receiver & filho: timeout + \code{recvfrom()} & \code{recv\_valid}, \code{session.c:165, 168} \\
+receiver & filho envia ACK: \code{sendto()} & \code{send\_ack}, \code{session.c:200} \\
+sender & \code{socket()} & \code{init\_sender}, \code{sender/main.c:267} \\
+sender & \textbf{sem \code{bind()}}: porta escolhida no primeiro \code{sendto} & mesmo socket a sessão inteira \\
+sender & \code{sendto()} / timeout / \code{recvfrom()} & \code{send\_and\_await}, \code{xfer.c:58, 72, 79} \\
+todos & únicos \code{sendto} / \code{recvfrom} em C & \code{common/net.c:140} / \code{:165} \\
+web & escuta TCP 8090 & \code{ListenAndServe}, \code{web/main.go:230} \\
+\bottomrule
+\end{tabular}
+\end{frame}
+
+% ---------------------------------------------------------------------
+\begin{frame}{Perguntas prováveis}
+\small
+\begin{description}
+  \item[Por que \code{fork} e não threads?] Não há estado compartilhado; isolamento sem travas; queda de um não afeta os outros.
+  \item[Por que \code{seq} absoluto?] Diz onde gravar, acha duplicata e dá o ponto de retomada; um bit não faz isso.
+  \item[Por que checkpoint a cada 256?] \code{fsync} por bloco: 33$\times$ mais lento. Custo: reenviar até 255 blocos.
+  \item[Por que o mínimo entre \code{.meta} e \code{.part}?] O \code{.meta} só promete; quem tem os bytes é o \code{.part}.
+  \item[Por que \code{link} e não \code{rename}?] \code{rename} sobrescreve; \code{link} falha se o nome existe: escolha e publicação numa operação.
+  \item[Por que o sender não faz \code{bind}?] O núcleo escolhe a porta no primeiro envio; o filho só aceita esse endereço e porta.
+  \item[Por que sem \code{SA\_RESTART} no \code{SIGCHLD}?] Com ele, um \code{SIGTERM} durante o tratador se perdia (11 de 30).
+\end{description}
+\end{frame}
+
+% ---------------------------------------------------------------------
+\begin{frame}[fragile]{Demonstração}
+\footnotesize
+\begin{verbatim}
+make && make web && mkdir -p /tmp/uploads
+
+./build/receiver -p 9000 -d /tmp/uploads             # terminal 1
+./build/fileserver -p 8090 -d /tmp/uploads           # terminal 2
+./build/sender 127.0.0.1 arquivo.bin -p 9000         # terminal 3
+curl localhost:8090/files
+
+# queda do cliente: Ctrl-C (ou kill -9) no meio e o mesmo comando de novo
+./build/sender 127.0.0.1 arquivo.bin -p 9000         # mostra resume_from > 0
+
+# perda de 30% dos pacotes enviados pelo cliente
+UFT_DROP_RATE=0.3 ./build/sender 127.0.0.1 arquivo.bin -p 9000
+
+make test                                            # 13 testes, ~2,5 min
+\end{verbatim}
+\end{frame}
+
+\end{document}
