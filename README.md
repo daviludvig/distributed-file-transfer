@@ -1,5 +1,14 @@
 # Distributed File Transfer
 
+A file backup service built on UDP. A command-line client uploads files of up
+to 1 GB to an upload server, reliably: blocks are sent with stop-and-wait,
+retransmitted when lost, checked with CRC-32, and the whole file is verified
+before it appears under its final name. An interrupted upload resumes where it
+stopped, several clients are served at once (one process per session), and a
+small web server reports which files are stored and which are still arriving.
+The client and the upload server are written in C with Berkeley sockets only;
+the web server is written in Go.
+
 INE5418 — Computação Distribuída — 2026/2
 
 - Davi Ludvig Longen Machado (23100473)
