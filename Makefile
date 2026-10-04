@@ -38,7 +38,10 @@ SENDER     := $(BUILD)/sender
 RECEIVER   := $(BUILD)/receiver
 FILESERVER := $(BUILD)/fileserver
 
-.PHONY: all web clean test
+# C unit tests: one binary each, linked against the objects they test.
+UNIT_TESTS := $(BUILD)/test_crc32 $(BUILD)/test_protocol $(BUILD)/test_meta
+
+.PHONY: all web clean test unit
 all: $(SENDER) $(RECEIVER)
 
 $(SENDER): $(SENDER_OBJS) $(COMMON_OBJS)
@@ -61,7 +64,20 @@ $(FILESERVER): web/main.go web/go.mod
 clean:
 	rm -rf $(BUILD)
 
-test: all
-	@echo "TODO(#15): wire up tests/run.sh"
+$(BUILD)/test_crc32: tests/test_crc32.c $(COMMON_OBJS)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^
+
+$(BUILD)/test_protocol: tests/test_protocol.c $(COMMON_OBJS)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^
+
+$(BUILD)/test_meta: tests/test_meta.c $(OBJDIR)/receiver/meta.o $(COMMON_OBJS)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^
+
+# Runs every unit test; stops at the first one that fails.
+unit: $(UNIT_TESTS)
+	@for t in $(UNIT_TESTS); do echo "== $$t"; $$t || exit 1; done
+
+test: all unit
+	@echo "TODO(#15): wire up tests/run.sh for the end-to-end suites"
 
 -include $(DEPS)
