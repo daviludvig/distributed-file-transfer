@@ -114,6 +114,16 @@ int uft_unpack(const uint8_t *in, size_t len, uft_packet *out)
     return 0;
 }
 
+/* This function serializes a uft_hello structure into a byte buffer, preparing the 
+ * HELLO packet for transmission over the network. It returns the total number of 
+ * bytes written to the buffer, or -1 if the name length is invalid or if the 
+ * provided buffer capacity is insufficient. 
+
+ * @param out Pointer to the output buffer where the packed data will be stored.
+ * @param cap The capacity of the output buffer in bytes.
+ * @param h Pointer to the uft_hello structure to be packed.
+ * @return The total number of bytes written to the output buffer, or -1 on error.
+*/
 ssize_t uft_pack_hello(uint8_t *out, size_t cap, const uft_hello *h)
 {
     size_t nlen = strlen(h->name);

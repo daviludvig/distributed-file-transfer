@@ -15,6 +15,11 @@
 static double g_drop_rate    = 0.0;
 static double g_corrupt_rate = 0.0;
 
+/*
+ * Initializes the network failure injection system.
+ * Reads the drop and corrupt rates from environment variables.
+ * @return 0 on success, -1 on failure.
+ */
 void net_init_failure_injection(void)
 {
     const char *d = getenv("UFT_DROP_RATE");
@@ -35,6 +40,9 @@ static bool roll(double p)
     return p > 0.0 && (double)rand() / (double)RAND_MAX < p;
 }
 
+/* Creates a UDP socket and returns its file descriptor.
+ * Returns -1 on error with errno set.
+*/
 int net_udp_socket(void)
 {
     int fd = socket(AF_INET, SOCK_DGRAM, 0);
@@ -70,6 +78,13 @@ int net_local_port(int fd, uint16_t *out)
     return 0;
 }
 
+/**
+ * Resolves an IPv4 address and port to a sockaddr_in structure.
+ * @param ipv4 The IPv4 address to resolve.
+ * @param port The port to resolve.
+ * @param out A pointer to the sockaddr_in structure to fill.
+ * @return 0 on success, -1 on failure.
+ */
 int net_resolve(const char *ipv4, uint16_t port, struct sockaddr_in *out)
 {
     memset(out, 0, sizeof *out);
