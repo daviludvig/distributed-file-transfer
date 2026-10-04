@@ -271,23 +271,50 @@ static int on_data(session_state *s, const uft_packet *p)
     return KEEP_GOING;
 }
 
+/* "name (999).ext" is the last name tried; past it the directory is full of
+ * copies of the same name, and the upload fails instead of looping on. */
+#define MAX_NAME_SUFFIX 999
+
 /*
- * Moves the verified .part to its final name. rename(2) within one
- * filesystem is atomic: an observer sees no file or the whole file.
+ * Publishes the verified .part under its final name without ever replacing
+ * an existing file: "report.pdf", else "report (1).pdf", "report (2).pdf"...
  *
- * TODO(#9): rename() silently replaces an existing destination. #9 turns this
- * into a loop over "name", "name (1)", ... using link() + unlink(), which
- * fails with EEXIST instead of overwriting. Choosing the name and publishing
- * stay one step, so two sessions can never pick the same free name.
+ * link(2) creates the new name or fails with EEXIST; unlike rename(2), it
+ * never overwrites. Checking whether a name is free and taking it is that one
+ * call, so two sessions finishing at the same moment cannot both pick the same
+ * free name. Like rename, it is atomic: an observer sees no file or the whole
+ * file. Returns 0 with dest filled, or -1 with errno set.
  */
 static int publish_part(session_state *s, char *dest, size_t cap)
 {
-    int n = snprintf(dest, cap, "%s/%s", s->dir, s->hello->name);
-    if (n < 0 || (size_t)n >= cap) {
-        errno = ENAMETOOLONG;
-        return -1;
+    const char *name = s->hello->name;
+
+    /* The suffix goes before the last dot, unless that dot starts the name:
+     * ".bashrc" has no extension and becomes ".bashrc (1)". */
+    const char *ext = strrchr(name, '.');
+    if (ext == NULL || ext == name) ext = name + strlen(name);
+    int stem = (int)(ext - name);
+
+    for (int i = 0; i <= MAX_NAME_SUFFIX; i++) {
+        int n = (i == 0)
+            ? snprintf(dest, cap, "%s/%s", s->dir, name)
+            : snprintf(dest, cap, "%s/%.*s (%d)%s", s->dir, stem, name, i, ext);
+        if (n < 0 || (size_t)n >= cap) {
+            errno = ENAMETOOLONG;
+            return -1;
+        }
+
+        if (link(s->part_path, dest) == 0) {
+            /* The data now lives under dest; the .part name is just a leftover. */
+            if (unlink(s->part_path) != 0)
+                LOG_WARN("session %08x: cannot remove %s: %s",
+                         s->sid, s->part_path, strerror(errno));
+            return 0;
+        }
+        if (errno != EEXIST) return -1;
     }
-    return rename(s->part_path, dest);
+    errno = EEXIST;
+    return -1;
 }
 
 /* Any failure ends in ERR and keeps the .part. */
