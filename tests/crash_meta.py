@@ -1,5 +1,5 @@
 """#10: kill -9 the session child mid-upload, many times, and check that the
-.meta never claims more than the .part holds (PROTOCOL.md 7.1).
+.meta never claims more than the .part holds.
 
 usage: python3 tests/crash_meta.py <receiver-port> <receiver-dir> <receiver-log> [runs]
 """

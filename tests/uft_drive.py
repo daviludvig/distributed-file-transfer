@@ -1,6 +1,6 @@
 """Independent UFT v1 client for exercising the receiver without the sender.
 
-Written against PROTOCOL.md with struct + zlib only, so it doubles as a check
+Written from the protocol spec alone, with struct + zlib only, so it doubles as a check
 that the C codec matches a second implementation (zlib.crc32 is the same
 IEEE 802.3 CRC-32 as src/common/crc32.c).
 

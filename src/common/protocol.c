@@ -86,7 +86,7 @@ ssize_t uft_pack(const uft_packet *p, uint8_t *out, size_t cap)
 int uft_unpack(const uint8_t *in, size_t len, uft_packet *out)
 {
     /* Validation order matters: never let a malformed datagram advance
-     * session state. See docs/PROTOCOL.md section 2. */
+     * session state. */
     if (len < UFT_HEADER_SIZE) return UFT_E_SHORT;
 
     uint16_t plen = get_u16(in + 2);

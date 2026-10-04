@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Acceptance test for #11 (PROTOCOL.md 6): kill -9 the sender three times
+# Acceptance test for #11: kill -9 the sender three times
 # during one upload, restart it each time, and check that every restart
 # picks up near where the last one died and the result is byte-identical.
 #
@@ -67,7 +67,7 @@ send_and_kill() {
 }
 
 # A restart must resume above 0, at or below what is on disk, and re-send
-# at most one checkpoint interval (PROTOCOL.md 7.1).
+# at most one checkpoint interval.
 check_resume() {
     local log=$1 disk=$2 from
     from=$(resume_of "$log")
@@ -120,7 +120,9 @@ else
     bad "sender exit $?"
 fi
 check_resume "$W/final.log" "$disk"
-cmp -s "$W/a/x.bin" "$W/in/x.bin" && ok "byte-identical to the source" \
+# The other x.bin already took the name, so this one is published beside it
+# instead of replacing it (#9).
+cmp -s "$W/a/x.bin" "$W/in/x (1).bin" && ok "byte-identical to the source, stored as x (1).bin" \
                                   || bad "stored file differs from the source"
 
 # The last child logs how much it wrote: exactly the blocks after resume_from.
@@ -130,8 +132,15 @@ written=$(grep "session $(session_of "$W/final.log"): .* blocks written" "$W/rec
 [ "$written" = $((TOTAL - from)) ] && ok "last session wrote $written blocks, only what was missing" \
                                    || bad "last session wrote ${written:-?} blocks, expected $((TOTAL - from))"
 
+# Each of the three restarts stops the idle child of the killed sender (#12).
+stopped=$(grep -c "restarted the upload of x.bin" "$W/receiver.log")
+[ "$stopped" = 3 ] && ok "each restart stopped the previous child (3)" \
+                   || bad "previous children stopped: $stopped, expected 3"
+
 [ $SHRUNK -eq 0 ] && ok "the .part never shrank" || bad "the .part shrank during a restart"
-left=$(ls -A "$W/in" | grep -v '^x.bin$')
+cmp -s "$W/b/x.bin" "$W/in/x.bin" && ok "the other x.bin is still intact" \
+                                 || bad "the other x.bin was replaced or damaged"
+left=$(ls -A "$W/in" | grep -v -e '^x.bin$' -e '^x (1).bin$')
 [ -z "$left" ] && ok "no .part or .meta left behind" || bad "left behind: $left"
 
 echo

@@ -54,7 +54,7 @@ meta = open(f"{D}/.meta.bin.{crc:08x}.meta").read()
 kv = dict(l.split("=", 1) for l in meta.splitlines())
 check(list(kv) == ["version","name","size","crc32","block_size","blocks_committed","updated_at"]
       and kv["name"] == "meta.bin" and kv["size"] == "3072" and kv["crc32"] == f"{crc:08x}"
-      and kv["blocks_committed"] == "0", "keys in PROTOCOL.md 7.1 order, committed=0 at open")
+      and kv["blocks_committed"] == "0", "keys in the documented order, committed=0 at open")
 check(os.path.getsize(f"{D}/.meta.bin.{crc:08x}.part") == 1024, ".part holds exactly block 0")
 print("== premature FIN is ignored, transfer continues")
 c.send(FIN, 3); check(c.recv() is None, "FIN at block 1/3 gets no reply")
@@ -86,6 +86,56 @@ c.send(FIN, 2); r2 = c.recv(); check(r2 and r2[4] == r[4], "retransmitted FIN ge
 c = Client(PORT); data = os.urandom(2048); c.hello("short.bin", data)
 c.send(DATA, 0, data[:512]); r = c.recv()
 check(r and r[1] == ERR and err(r)[0] == 6 and r[2] == c.sid, f"short non-final block -> ERR 6: {r and err(r)}")
+
+print("== repeated HELLO from the same socket: same HELLO_ACK, one child")
+c = Client(PORT); data = os.urandom(3000)
+r1 = c.hello("dup.bin", data); r2 = c.hello("dup.bin", data)
+check(r1 and r2 and r1[1] == r2[1] == HELLO_ACK and r1[4] == r2[4],
+      "second HELLO gets an identical HELLO_ACK (same session, same port)")
+c, r, n = upload("dup.bin", data, c)
+check(r and r[1] == FIN_ACK and sha(open(f"{D}/dup.bin", "rb").read()) == sha(data),
+      "the transfer completes on that one session")
+o, r, n = upload("dup.bin", data)
+check(r and r[1] == FIN_ACK and o.sid != c.sid, "same file from another socket -> its own session")
+
+print("== same file from a new socket on the same host: the old session is stopped")
+a = Client(PORT); data = os.urandom(5000)
+a.hello("sup.bin", data); a.send(DATA, 0, data[:1024]); ra = a.recv()
+check(ra and ra[1] == ACK and ra[3] == 0, "first sender: block 0 acknowledged")
+b, r, n = upload("sup.bin", data)
+check(r and r[1] == FIN_ACK and b.sid != a.sid and sha(open(f"{D}/sup.bin", "rb").read()) == sha(data),
+      "restarted sender completes on its own session")
+a.send(DATA, 1, data[1024:2048])
+check(a.recv() is None, "the first session no longer answers")
+
+print("== same file from another host while a session holds it: SESSION_BUSY")
+a = Client(PORT); data = os.urandom(5000)
+a.hello("busy.bin", data); a.send(DATA, 0, data[:1024]); a.recv()
+o = Client(PORT); o.s.bind(("127.0.0.2", 0))      # another source address
+r = o.hello("busy.bin", data)
+check(r and r[1] == HELLO_ACK, "the parent still answers the HELLO")
+r = o.recv()                                     # the child's ERR, from the data port
+check(r and r[1] == ERR and err(r)[0] == 1 and r[2] == o.sid,
+      f"its child cannot lock the .part -> ERR 1 SESSION_BUSY: {r and err(r)}")
+for i in range(1, 5):
+    a.send(DATA, i, data[i*1024:(i+1)*1024]); a.recv()
+a.send(FIN, 5); r = a.recv()
+check(r and r[1] == FIN_ACK and sha(open(f"{D}/busy.bin", "rb").read()) == sha(data),
+      "the session holding the lock completes undisturbed")
+
+print("== an existing name is never replaced: name (1).ext, name (2).ext")
+first, second = os.urandom(2500), os.urandom(1500)
+for data in (first, first, second):
+    c, r, n = upload("rep.pdf", data)
+    assert r and r[1] == FIN_ACK, r
+files = {f: open(f"{D}/{f}", "rb").read() for f in os.listdir(D) if f.startswith("rep")}
+check(sorted(files) == ["rep (1).pdf", "rep (2).pdf", "rep.pdf"], f"three uploads, three files: {sorted(files)}")
+check(files.get("rep.pdf") == first and files.get("rep (1).pdf") == first and
+      files.get("rep (2).pdf") == second, "each one intact, in upload order")
+for name, expect in [("noext", "noext (1)"), (".rc", ".rc (1)"), ("a.tar.gz", "a.tar (1).gz")]:
+    upload(name, b"one"); upload(name, b"two")
+    check(os.path.exists(f"{D}/{expect}") and open(f"{D}/{expect}", "rb").read() == b"two",
+          f"{name} twice -> {expect}")
 
 print("== name validation in the parent (ERR with session_id 0)")
 c = Client(PORT); r = c.hello(None, b"abc", raw_name=b"a\nblocks_committed=999")
