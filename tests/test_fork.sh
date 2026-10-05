@@ -58,7 +58,8 @@ z=$(ps -o stat= --ppid $RPID 2>/dev/null | grep -c Z)
 
 echo "== descriptor leak: 25 sessions"
 # 25, not more: finished children linger 8 s and still count towards the
-# limit of 32 sessions, until the sender retries on SESSION_BUSY (#31).
+# limit of 32 sessions. Past it the sender backs off and retries (#31), which
+# would only make this test slow.
 before=$(ls /proc/$RPID/fd 2>/dev/null | wc -l)
 refused=0
 for i in $(seq 25); do
