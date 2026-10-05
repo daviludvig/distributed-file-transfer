@@ -4,8 +4,8 @@ descriptors and RSS must stay flat from first to last. Starts its own receiver:
 
 The uploads go in batches of 25, and each batch waits for its children to
 leave: every finished child lingers for 8 s and still counts towards
-MAX_SESSIONS, so 200 back-to-back uploads would be refused past 32 until the
-sender retries on SESSION_BUSY.
+MAX_SESSIONS, so past 32 back-to-back uploads the sender would spend its time
+backing off on SESSION_BUSY (#31) instead of uploading.
 """
 import os, shutil, subprocess, sys, tempfile, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
