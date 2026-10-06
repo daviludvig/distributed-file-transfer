@@ -26,22 +26,7 @@ uint64_t blocks_for(uint64_t file_size, uint16_t block_size)
 }
 
 /*
- * The retransmission seam, shared by the handshake and (later) the data loop.
- *
- * Sends pkt, then waits up to `rto` ms for a valid reply of type expect_type
- * from `peer`. On timeout it retransmits the identical datagram and doubles
- * rto (capped at UFT_RTO_MAX_MS). Gives up after UFT_MAX_RETRIES consecutive
- * timeouts.
- *
- * Datagrams from other peers, failing validation, or of an unexpected type
- * are ignored and do NOT extend the deadline: it is tracked here with a
- * monotonic clock, because SO_RCVTIMEO alone restarts on every recvfrom.
- *
- * Compares the session ID and sequence number of the reply to expect_sid and
- * expect_seq. If expect_sid is 0, the session ID is not checked.
- *
- *
- * Returns SENDER_EXIT_OK on success, otherwise a SENDER_EXIT_* code.
+ * Implements the send-and-await pattern for reliable communication over UDP.
  */
 int send_and_await(int fd, const struct sockaddr_in *peer,
                    const uint8_t *pkt, size_t len,
@@ -160,21 +145,7 @@ int send_and_await(int fd, const struct sockaddr_in *peer,
 }
 
 
-/** Sends a single block of the file to the receiver.
- *
- * Reads block n and sends it as DATA seq=n, then waits for ACK seq=n.
- * Memory: two datagram buffers and one block, all on the stack. The file is
- * only touched through pread at an explicit offset, never loaded whole.
- *
- * @param fd The socket file descriptor.
- * @param peer The receiver's address.
- * @param file_fd The file descriptor of the file to send.
- * @param sid The session ID.
- * @param n The block number.
- * @param block_size The size of each block.
- * @param file_size The total size of the file.
- * @param retransmits A pointer to the number of retransmissions.
- * @return SENDER_EXIT_OK on success, otherwise a SENDER_EXIT_* code.
+/* Sends a single block of the file to the receiver.
  */
 static int send_block(int fd, const struct sockaddr_in *peer, int file_fd,
                       uint32_t sid, uint64_t n, uint16_t block_size,
@@ -249,24 +220,7 @@ static void print_progress(uint64_t sent_bytes, uint64_t file_size,
 }
 
 
-/* This function implements the main loop of the sender, which is a
- * stop-and-wait protocol. It sends one block at a time and waits for an
- * acknowledgment before sending the next block. The function takes care of
- * validating the block size and resume point, and it also handles progress
- * reporting to the user.
- *
- * Stop-and-wait loop: at most one unacknowledged DATA exists at any moment.
- * Block n+1 is only sent after ACK n arrived. RTO and retry count live
- * inside send_and_await, so each block starts again from 500 ms.
- *
- * @param fd The socket file descriptor.
- * @param peer The receiver's address.
- * @param file_fd The file descriptor of the file to send.
- * @param session_id The session ID.
- * @param file_size The total size of the file.
- * @param block_size The size of each block.
- * @param resume_from The block number to resume from.
- * @return SENDER_EXIT_OK on success, otherwise a SENDER_EXIT_* code.
+/* Implements the main file transfer loop, sending blocks of the file to the receiver.
  */
 int sender_run(int fd, const struct sockaddr_in *peer, int file_fd,
                       uint32_t session_id, uint64_t file_size,
@@ -336,18 +290,6 @@ int sender_run(int fd, const struct sockaddr_in *peer, int file_fd,
 
 /* 
  * Send a FIN packet to the receiver and await a FIN_ACK.
- * 
- * FIN carries seq = total_blocks and the receiver answers FIN_ACK with the
- * same seq. Same retransmission policy as DATA, same function.
- * Failures at this stage arrive as ERR, which send_and_await already turns
- * into SENDER_EXIT_REFUSED. A non-zero status is treated as failure anyway.
- * 
- * @param fd The socket file descriptor.
- * @param peer The receiver's address.
- * @param sid The session ID.
- * @param total_blocks The total number of blocks sent.
- * @param retx A pointer to the number of retransmissions.
- * @return SENDER_EXIT_OK on success, otherwise a SENDER_EXIT_* code.
  */
 int send_fin(int fd, const struct sockaddr_in *peer, uint32_t sid,
                     uint64_t total_blocks, unsigned long *retx)

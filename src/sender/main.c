@@ -32,24 +32,12 @@
 
 #define MAX_FILE_SIZE (1024ULL * 1024ULL * 1024ULL) /* 1 GiB, per the brief */
 
-/**
- * Print the usage message and exit.
- * @param argv0 The program name (argv[0]).
- */
+
 static void usage(const char *argv0)
 {
     fprintf(stderr, "usage: %s <server-ipv4> <path/to/file> [-p PORT]\n", argv0);
 }
 
-/**
- * Parses the command-line arguments.
- * @param argc The number of command-line arguments.
- * @param argv The array of command-line arguments.
- * @param server_ip A pointer to the server IP address.
- * @param path A pointer to the file path.
- * @param port A pointer to the port number.
- * @return 0 on success, or a negative error code on failure.
- */
 static int parse_args(int argc, char **argv,
                       const char **server_ip, const char **path,
                       uint16_t *port)
@@ -81,9 +69,6 @@ static int parse_args(int argc, char **argv,
 }
 /*
  * Opens the input file for reading.
- * @param path The path to the file.
- * @param file_fd A pointer to the file descriptor.
- * @return 0 on success, or a specific SENDER_EXIT_* code on failure.
  */
 static int open_input_file(const char *path, int *file_fd)
 {
@@ -129,13 +114,6 @@ static int open_input_file(const char *path, int *file_fd)
 }
 
 /* Validates the HELLO_ACK received from the receiver, in the uft_hello_ack structure.
- * The HELLO_ACK comes from the network: check it before using it.
- * session_id 0 is reserved for HELLO, and send_and_await skips the session
- * check when expect_sid == 0, so a 0 here would silently disable filtering.
- * data_port 0 is invalid, and block_size 0 or > UFT_BLOCK_SIZE is invalid.
- *
- * @param ack The uft_hello_ack structure to validate.
- * @return SENDER_EXIT_OK on success, otherwise a SENDER_EXIT_* code.
  */
 static int validate_ack(const uft_hello_ack *ack)
 {
@@ -157,15 +135,7 @@ static int validate_ack(const uft_hello_ack *ack)
     return SENDER_EXIT_OK;
 }
 
-/*
- * Builds the uft_hello structure for the file to be sent.
- * Computes the CRC32 checksum of the file and stores it in the uft_hello structure.
- * Validates the file size and name, and returns an appropriate SENDER_EXIT_* code on failure.
- *
- * @param file_fd The file descriptor of the file to be sent.
- * @param path The path to the file to be sent.
- * @param hello A pointer to the uft_hello structure to be filled.
- * @return SENDER_EXIT_OK on success, otherwise a SENDER_EXIT_* code.
+/* Builds a uft_hello structure for the given file descriptor and path.
  */
 static int build_hello(int file_fd, const char *path, uft_hello *hello)
 {
@@ -199,21 +169,7 @@ static int build_hello(int file_fd, const char *path, uft_hello *hello)
     return SENDER_EXIT_OK;
 }
 
-/* This function performs the handshake with the receiver by sending a HELLO packet and awaiting a HELLO_ACK.
- * It handles retries in case of SESSION_BUSY responses, with exponential backoff.
- * On success, it fills the uft_hello_ack structure with the received data and updates the peer address to the ephemeral data port.
- *
- * @param fd The socket file descriptor.
- * @param peer A pointer to the sockaddr_in structure containing the receiver's address.
- * @param hello A pointer to the uft_hello structure containing the HELLO packet data.
- * @param ack A pointer to the uft_hello_ack structure where the received HELLO_ACK will be stored.
- * @return SENDER_EXIT_OK on success, otherwise a SENDER_EXIT_* code.
-
- * HELLO -> HELLO_ACK on the control port. On SESSION_BUSY the HELLO is
- * resent after a backoff, from a NEW socket: the receiver replays the
- * HELLO_ACK of a known (ip, port, file) tuple, so reusing the source port
- * would not be seen as a new client. *fd may therefore change.
- * On success, *peer already points to the ephemeral data port. */
+/* Sends a HELLO packet and awaits a HELLO_ACK. */
 static int do_handshake(int *fd, struct sockaddr_in *peer, const uft_hello *hello,
                         uft_hello_ack *ack)
 {

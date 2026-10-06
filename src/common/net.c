@@ -80,10 +80,6 @@ int net_local_port(int fd, uint16_t *out)
 
 /**
  * Resolves an IPv4 address and port to a sockaddr_in structure.
- * @param ipv4 The IPv4 address to resolve.
- * @param port The port to resolve.
- * @param out A pointer to the sockaddr_in structure to fill.
- * @return 0 on success, -1 on failure.
  */
 int net_resolve(const char *ipv4, uint16_t port, struct sockaddr_in *out)
 {
@@ -209,10 +205,6 @@ const char *net_addr_str(const struct sockaddr_in *a, char *buf, size_t cap)
  * Parse a port number from a string.
  * atoi would turn "abc" into 0, which makes the kernel pick a random port,
  * and the uint16_t cast turns 70000 into 4464. Same rule as the sender. 
-
- * @param s The string to parse.
- * @param out The parsed port number.
- * @return 0 on success, -1 on failure.
  */
 int parse_port(const char *s, uint16_t *out)
 {

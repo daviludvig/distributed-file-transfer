@@ -16,19 +16,6 @@ static void usage(const char *argv0)
     fprintf(stderr, "  defaults: PORT=%d, DIRECTORY=$HOME\n", UFT_DEFAULT_PORT);
 }
 
-// /* atoi would turn "abc" into 0, which makes the kernel pick a random port,
-//  * and the uint16_t cast turns 70000 into 4464. Same rule as the sender. */
-// static int parse_port(const char *s, uint16_t *out)
-// {
-//     char *end;
-//     errno = 0;
-//     long v = strtol(s, &end, 10);
-//     if (errno != 0 || end == s || *end != '\0' || v < 1 || v > 65535)
-//         return -1;
-//     *out = (uint16_t)v;
-//     return 0;
-// }
-
 int config_parse(int argc, char **argv, receiver_config *out)
 {
     out->port = UFT_DEFAULT_PORT;

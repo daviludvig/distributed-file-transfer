@@ -140,21 +140,8 @@ static int open_part(session_state *s)
     return KEEP_GOING;
 }
 
-// static uint64_t now_ms(void)
-// {
-//     struct timespec ts;
-//     clock_gettime(CLOCK_MONOTONIC, &ts);
-//     return (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000u;
-// }
-
 /*
- * Waits until `deadline` for a datagram that belongs to this session.
- *
- * Everything else -- another peer, a failed CRC, a stale session_id -- is
- * dropped here and does NOT move the deadline. SO_RCVTIMEO restarts on every
- * recvfrom, so relying on it alone would let a trickle of junk keep the child
- * alive forever. Returns 1 with *p filled, 0 when the deadline passes, -1 on
- * error.
+ * Waits until `deadline` for a datagram that belongs to this session
  */
 static int recv_valid(session_state *s, uint8_t *buf, size_t cap,
                       uint64_t deadline, uft_packet *p)
