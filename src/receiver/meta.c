@@ -41,10 +41,6 @@ static int parse_num(const char *v, int base, uint64_t *out)
     return 0;
 }
 
-/* The mirror of meta_store and of the web server's readMeta: one key=value
- * per line, split on the first '=' because a name may contain '='. Unknown
- * keys are ignored; a missing key, a bad value or another version is
- * -EINVAL. *out is only written on success. Returns 0 or -errno. */
 int meta_load(const char *path, uft_meta *out)
 {
     char buf[1024];  /* meta_store writes well under 512 bytes */
@@ -116,10 +112,6 @@ int meta_load(const char *path, uft_meta *out)
     return 0;
 }
 
-/* Crash-safe by construction: the text goes to "<path>.tmp", is fsync'd,
- * and only then renamed over <path>. rename(2) is atomic, so a reader -- our
- * own meta_load or the Go web server -- sees the old sidecar or the new one,
- * never a half-written one that would resume from a garbage offset. */
 int meta_store(const char *path, const uft_meta *m)
 {
     char tmp[PATH_MAX];
@@ -162,11 +154,6 @@ int meta_store(const char *path, const uft_meta *m)
     return 0;
 }
 
-/*
- * Where a returning sender may restart: the first block that
- * both the .meta and the .part vouch for. Anything doubtful answers 0, which
- * costs time but never correctness -- the child rewrites blocks in place.
- */
 uint64_t resume_point_for(const char *dir, const uft_hello *h)
 {
     char part[PATH_MAX], meta[PATH_MAX];

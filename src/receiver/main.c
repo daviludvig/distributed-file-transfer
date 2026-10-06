@@ -1,15 +1,3 @@
-
- /*
- * INE5418 - Distributed Computing - 2026/2
- * Assignment 1: Distributed File Transfer
- *
- * Davi Ludvig Longen Machado    (23100473)
- * Clara Rosa Oliveira Goncalves (22103511)
- * Julia Macedo de Castro        (23250860)
- *
- * Upload server. The parent process owns the control port and never blocks
- * on a transfer; each session will run in its own forked child.
- */
 #include "common/log.h"
 #include "common/net.h"
 #include "receiver/config.h"
