@@ -39,10 +39,6 @@ static unsigned long active_sessions(void)
     return g_forked - g_reaped_by_loop - (unsigned long)g_reaped;
 }
 
-/* Reaps every child that has exited. Signals are not queued: three children
- * exiting together may raise a single SIGCHLD, so loop until none is left.
- * waitpid may change errno, and the code this handler interrupted may be about
- * to read it, so errno is put back. */
 static void on_sigchld(int sig)
 {
     (void)sig;
@@ -57,11 +53,6 @@ void control_install_sigchld(void)
     struct sigaction sa;
     memset(&sa, 0, sizeof sa);
     sa.sa_handler = on_sigchld;
-    /* No SA_RESTART, on purpose. A SIGTERM that lands while this handler
-     * runs would otherwise be lost: the kernel restarts the interrupted
-     * recvfrom, which blocks again, and the loop never sees its stop flag.
-     * Without it, recvfrom returns EINTR and the loop checks the flag.
-     * SA_NOCLDSTOP: a stopped child is not a finished one. */
     sa.sa_flags = SA_NOCLDSTOP;
 
     sigaction(SIGCHLD, &sa, NULL);
@@ -129,10 +120,6 @@ static void handshake_record(const struct sockaddr_in *from, const uft_hello *h,
     memcpy(slot->name, h->name, sizeof slot->name);
 }
 
-/* The same file from the same host, but from another socket: the sender was
- * restarted, and the child of its previous run sits idle on the same .part
- * for up to SESSION_IDLE_S. Stop that child now, so the new sender can resume
- * at once instead of waiting it out. */
 static void handshake_supersede(const struct sockaddr_in *from,
                                 const uft_hello *h, const char *who)
 {
@@ -143,10 +130,6 @@ static void handshake_supersede(const struct sockaddr_in *from,
             e->file_size != h->file_size || strcmp(e->name, h->name) != 0)
             continue;
 
-        /* 0: still running, stop it. The pid itself: it had just exited
-         * and this call reaped it before the SIGCHLD handler could, so it is
-         * counted here. -1 (ECHILD): reaped already, and the pid may now
-         * belong to another process, so it must not be signalled. */
         pid_t w = waitpid(e->pid, NULL, WNOHANG);
         if (w == 0) {
             LOG_INFO("%s restarted the upload of %s: stopping session %08x (pid %d)",
@@ -263,21 +246,11 @@ static void handle_hello(const receiver_config *cfg, int ctl_fd,
         /* child */
         close(ctl_fd); /* closes the listening socket, therefore he does not dispute with his parent */
 
-        /*
-        * Ctrl-C is delivered to the whole foreground process group, and the handler
-        * was inherited through fork(). An in-flight transfer must not die with the
-        * parent, so the child opts out of SIGINT.
-        */
         struct sigaction ignore_stop_sa;
         memset(&ignore_stop_sa, 0, sizeof ignore_stop_sa);
         ignore_stop_sa.sa_handler = SIG_IGN;
         sigaction(SIGINT, &ignore_stop_sa, NULL);
 
-        /*
-        * on_stop was inherited for SIGTERM too, and in the child it only sets a
-        * flag nobody reads: the signal would be swallowed. Restore the default,
-        * so SIGTERM to a specific child really is a request to stop that transfer.
-        */
         struct sigaction default_sa;
         memset(&default_sa, 0, sizeof default_sa);
         default_sa.sa_handler = SIG_DFL;

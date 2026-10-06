@@ -116,10 +116,6 @@ static int open_part(session_state *s)
             "cannot open the .part file: %s", strerror(e));
     }
 
-    /* One session per .part, taken before any write. The
-     * kernel drops the lock when this process exits, however it exits, so no
-     * path can leak it. A child superseded a moment ago (control.c) may still
-     * be dying: give it a few short tries before calling the file busy. */
     for (int tries = 1; flock(s->part_fd, LOCK_EX | LOCK_NB) != 0; tries++) {
         if (errno != EWOULDBLOCK)
             return fail(s, UFT_ERR_IO, "cannot lock the .part file: %s", strerror(errno));
@@ -243,10 +239,6 @@ static int on_data(session_state *s, const uft_packet *p)
         return KEEP_GOING;
     }
 
-    /* Our ACK for the previous block was lost and the sender retransmitted it.
-     * The block is already on disk: confirm again, do NOT write it again.
-     * Without this, the sender retries until it gives up -- a transfer that
-     * fails because a success was lost. */
     if (s->expected > 0 && p->seq == s->expected - 1) {
         s->duplicates++;
         send_ack(s, p->seq);
@@ -262,16 +254,6 @@ static int on_data(session_state *s, const uft_packet *p)
  * copies of the same name, and the upload fails instead of looping on. */
 #define MAX_NAME_SUFFIX 999
 
-/*
- * Publishes the verified .part under its final name without ever replacing
- * an existing file: "report.pdf", else "report (1).pdf", "report (2).pdf"...
- *
- * link(2) creates the new name or fails with EEXIST; unlike rename(2), it
- * never overwrites. Checking whether a name is free and taking it is that one
- * call, so two sessions finishing at the same moment cannot both pick the same
- * free name. Like rename, it is atomic: an observer sees no file or the whole
- * file. Returns 0 with dest filled, or -1 with errno set.
- */
 static int publish_part(session_state *s, char *dest, size_t cap)
 {
     const char *name = s->hello->name;
@@ -393,16 +375,6 @@ static int transfer(session_state *s)
     }
 }
 
-/*
- * FIN_ACK and ERR can be lost like any datagram. Instead of retransmitting
- * blindly, stay reachable and answer every further packet from the sender
- * with the same final reply.
- *
- * The sender retransmits at least every UFT_RTO_MAX_MS while it still waits,
- * so twice that in silence means it either got the reply or gave up. Waiting
- * the full SESSION_IDLE_S would pin a finished child for a minute, and
- * MAX_SESSIONS (#13) counts lingering children like active ones.
- */
 static void linger(session_state *s)
 {
     uint8_t buf[UFT_MAX_DATAGRAM];
